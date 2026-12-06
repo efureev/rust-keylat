@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  check:
+    name: fmt, clippy, tests, build (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      # The repository uses SHA-256 objects, which actions/checkout does not
+      # handle; a shallow fetch of the commit does.
+      - name: Checkout
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "${GITHUB_SHA}"
+          git checkout --detach FETCH_HEAD
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy,llvm-tools
+          rustup default stable
+          rustc --version
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      # The tests run once, instrumented. The self-test needs a screen and two
+      # permissions that runners do not grant; it runs by hand (docs/architecture.md).
+      - name: Tests
+        run: cargo llvm-cov --no-report
+
+      - name: Coverage
+        run: |
+          cargo llvm-cov report --summary-only | tee coverage.txt
+          {
+            echo '### Line coverage'
+            echo '```'
+            { echo 'file lines covered'; grep -E '^(TOTAL|[A-Za-z0-9_/.-]+\.rs )' coverage.txt | awk '{ print $1, $(NF-5), $(NF-3) }'; } | column -t
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Release build
+        run: cargo build --release --locked
+
+      - name: Usage
+        run: |
+          target/release/keylat check
+          if target/release/keylat; then exit 1; else test $? -eq 2; fi
