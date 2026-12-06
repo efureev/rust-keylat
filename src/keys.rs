@@ -93,18 +93,18 @@ pub fn request_access() {
     }
 }
 
-/// The app's front window at the normal level: the one its key presses go to while it is
-/// in front. Window lists are ordered front to back.
-pub fn front_window(pid: i32) -> Option<u32> {
-    let list = CGWindowListCopyWindowInfo(
+/// The windows on screen, front to back: owner pid, level and window number.
+fn on_screen_windows() -> Vec<(i64, i64, u32)> {
+    let Some(list) = CGWindowListCopyWindowInfo(
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
         kCGNullWindowID,
-    )?;
+    ) else {
+        return Vec::new();
+    };
     // SAFETY: CFArray and NSArray are toll-free bridged; the window list holds one
     // CFDictionary (bridged to NSDictionary) per window.
     let list: &NSArray<NSDictionary<NSString, AnyObject>> =
         unsafe { &*(std::ptr::from_ref(&*list).cast()) };
-    // SAFETY: the keys are Core Graphics constants; CFString is bridged to NSString.
     let key = |k: &objc2_core_foundation::CFString| -> &NSString {
         // SAFETY: CFString and NSString are toll-free bridged.
         unsafe { &*(std::ptr::from_ref(k).cast()) }
@@ -124,9 +124,24 @@ pub fn front_window(pid: i32) -> Option<u32> {
             .map(|n| n.longLongValue())
     };
     list.iter()
-        .find(|w| int(w, owner) == Some(i64::from(pid)) && int(w, layer) == Some(0))
-        .and_then(|w| int(&w, number))
-        .map(|n| n as u32)
+        .filter_map(|w| Some((int(&w, owner)?, int(&w, layer)?, int(&w, number)? as u32)))
+        .collect()
+}
+
+/// The app's front window at the normal level: the one its key presses go to. Window lists
+/// are ordered front to back.
+pub fn front_window(pid: i32) -> Option<u32> {
+    on_screen_windows()
+        .into_iter()
+        .find(|&(owner, layer, _)| owner == i64::from(pid) && layer == 0)
+        .map(|(_, _, number)| number)
+}
+
+/// Whether the window is on screen now: not on another desktop, hidden or minimized.
+pub fn on_screen(window: u32) -> bool {
+    on_screen_windows()
+        .iter()
+        .any(|&(_, _, number)| number == window)
 }
 
 /// Whether the process is keylat itself or one of its ancestors: the terminal keylat runs

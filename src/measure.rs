@@ -57,6 +57,8 @@ pub trait Target {
     /// presses go to. A measured window that is merely off screen (another desktop, the app
     /// hidden) still counts as ours.
     fn ours(&mut self) -> bool;
+    /// Whether the measured window is on screen: off screen, it sends no frames.
+    fn visible(&mut self) -> bool;
     /// Whether the person asked keylat to stop (Ctrl-C).
     fn interrupted(&mut self) -> bool;
     /// The next frame, or None once host time reaches the deadline.
@@ -77,6 +79,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(1);
 pub const STILL: Duration = Duration::from_millis(100);
 /// How long the typing row may keep changing after a press.
 pub const SETTLE_MAX: Duration = Duration::from_secs(1);
+/// The pause between Backspaces for a window off screen, which sends no frames to wait for.
+pub const BLIND: Duration = Duration::from_millis(20);
 /// The most letters on a line.
 pub const MAX_LINE: usize = 200;
 
@@ -128,6 +132,9 @@ pub fn time_presses(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         timed(t, s, band, &mut typed, log)
     }));
+    if typed > 0 && !matches!(result, Ok(Ok(_))) {
+        log(&format!("erasing {typed} letters"));
+    }
     let left = erase(t, typed, band);
     let result = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     if left > 0 {
@@ -269,7 +276,7 @@ fn front(t: &mut impl Target) -> Result<(), String> {
     if t.in_front() {
         Ok(())
     } else {
-        Err("another app or window came to the front: the run stopped".into())
+        Err("the measured window is no longer in front (another app or window came to the front, or it left the screen): the run stopped".into())
     }
 }
 
@@ -281,6 +288,12 @@ fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) -> usize {
     for done in 0..typed {
         if !t.ours() {
             return typed - done;
+        }
+        if !t.visible() {
+            // No frames come from a window off screen: nothing to wait for.
+            t.press(keys::BACKSPACE);
+            t.idle(BLIND);
+            continue;
         }
         let t0 = t.now();
         t.press(keys::BACKSPACE);
@@ -334,6 +347,9 @@ impl Target for Live {
     }
     fn ours(&mut self) -> bool {
         no_other_window(keys::front_window(self.pid), self.window)
+    }
+    fn visible(&mut self) -> bool {
+        keys::on_screen(self.window)
     }
     fn interrupted(&mut self) -> bool {
         keys::interrupted()

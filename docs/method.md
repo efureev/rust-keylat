@@ -52,9 +52,10 @@ describes what it does step by step, what the number includes, and how far it ca
    after a letter. It erases only letters that showed, so it never takes away more than it typed; a lost
    letter that shows later stays. Erasing also happens when the run stops early: after Ctrl-C, when another
    app came to the front, or on an error. The keys go to the measured app's process, not to the app in front.
-   Before each Backspace keylat checks that the measured window is still the app's front window: the app
-   sends key presses there. If another of its windows came to the front, keylat stops erasing and says how
-   many of its letters are left.
+   Before each Backspace keylat checks that no other window of the app has become its front window: the app
+   sends key presses there. If one has, keylat stops erasing and says how many of its letters are left. A
+   measured window that only left the screen (another desktop, the app hidden) is erased all the same; it
+   sends no frames then, so keylat does not wait for them and presses Backspace every 20 ms.
 
 The summary gives min, median (p50), mean, p90, p99, max and the standard deviation. Percentiles are nearest
 rank: p90 is the smallest sample with at least 90% of the samples at or below it. The standard deviation is
