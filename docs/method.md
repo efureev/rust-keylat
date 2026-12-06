@@ -55,7 +55,8 @@ describes what it does step by step, what the number includes, and how far it ca
    Before each Backspace keylat checks that no other window of the app has become its front window: the app
    sends key presses there. If one has, keylat stops erasing and says how many of its letters are left. A
    measured window that only left the screen (another desktop, the app hidden) is erased all the same; it
-   sends no frames then, so keylat does not wait for them and presses Backspace every 20 ms.
+   sends no frames then, so keylat does not wait for them and presses Backspace every 20 ms. A closed window is
+   not erased: its letters went with it, and the Backspaces would reach whatever window the app shows next.
 
 The summary gives min, median (p50), mean, p90, p99, max and the standard deviation. Percentiles are nearest
 rank: p90 is the smallest sample with at least 90% of the samples at or below it. The standard deviation is

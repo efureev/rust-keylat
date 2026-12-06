@@ -72,7 +72,7 @@ or you press Ctrl-C (or keylat gets SIGTERM, or its terminal closes), keylat sto
 letters it typed; a second Ctrl-C quits at once. If another window of the measured app comes to its front,
 keylat stops typing and erasing at once, since the keys would go to that window, and says how many of its
 letters are left in the measured one. A measured window that only left the screen (another desktop, the app
-hidden) is erased as when another app is in front.
+hidden) is erased as when another app is in front; a closed one is not, as its letters went with it.
 
 ### Options
 
@@ -80,8 +80,8 @@ hidden) is erased as when another app is in front.
 |---|---|---|
 | `--app NAME` | — | the app by name (`Ghostty`) or bundle identifier (`com.mitchellh.ghostty`) |
 | `--pid PID` | — | the app by process id |
-| `--samples N` | 200 (100 for `selftest`) | presses that are timed |
-| `--warmup N` | 10 | presses before timing starts |
+| `--samples N` | 200 (100 for `selftest`) | presses that are timed, at most 100 000 |
+| `--warmup N` | 10 | presses before timing starts, at most 10 000 |
 | `--line N` | 40 | letters on the line before keylat erases them; at most 200, and 50 for `selftest` |
 | `--json` | off | print the samples as JSON instead of the summary |
 | `--delay MS` | 50 | `selftest`: the bait's delay, more than 0 and less than 500 |
@@ -119,6 +119,8 @@ to keylat and on every new Mac. What it does not catch is listed in [docs/method
 - Nothing else in the window may change while keylat runs: a blinking cursor, a clock or an animation stops
   the run at the start.
 - The first letter, which keylat uses to find the typing row, must change only that row.
+- A line of `--line` letters must fit in one row of the window. A letter that wraps to the next row changes
+  nothing on the typing row: three of them stop the run and stay behind.
 - After each letter and each Backspace keylat waits until the typing row has been still for 100 ms. A program
   that redraws the row later than that can pass its redraw off as the answer to the next letter; one that keeps
   changing the row for more than a second stops the run.

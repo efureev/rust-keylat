@@ -137,6 +137,12 @@ pub fn front_window(pid: i32) -> Option<u32> {
         .map(|(_, _, number)| number)
 }
 
+/// Whether the window still exists, on screen or not: a closed window is gone from every list.
+pub fn exists(window: u32) -> bool {
+    CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window)
+        .is_some_and(|list| list.count() > 0)
+}
+
 /// Whether the window is on screen now: not on another desktop, hidden or minimized.
 pub fn on_screen(window: u32) -> bool {
     on_screen_windows()

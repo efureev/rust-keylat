@@ -5,6 +5,10 @@ use std::path::PathBuf;
 use crate::bait::LINE as BAIT_LINE;
 use crate::measure::{MAX_LINE, Settings};
 
+/// The most presses one run times: about five hours of typing.
+const MAX_SAMPLES: usize = 100_000;
+const MAX_WARMUP: usize = 10_000;
+
 pub const USAGE: &str = "\
 keylat: time from a key press to the letter on screen, for any macOS window
 
@@ -106,6 +110,11 @@ fn settings(flags: &mut Flags, samples: usize) -> Result<Settings, String> {
     }
     if s.line > MAX_LINE {
         return Err(format!("--line: at most {MAX_LINE}"));
+    }
+    if s.samples > MAX_SAMPLES || s.warmup > MAX_WARMUP {
+        return Err(format!(
+            "--samples: at most {MAX_SAMPLES}; --warmup: at most {MAX_WARMUP}"
+        ));
     }
     Ok(s)
 }

@@ -59,6 +59,9 @@ pub trait Target {
     fn ours(&mut self) -> bool;
     /// Whether the measured window is on screen: off screen, it sends no frames.
     fn visible(&mut self) -> bool;
+    /// Whether the measured window still exists: closed, its letters went with it, and
+    /// Backspaces would go to whatever window the app shows next.
+    fn exists(&mut self) -> bool;
     /// Whether the person asked keylat to stop (Ctrl-C).
     fn interrupted(&mut self) -> bool;
     /// The next frame, or None once host time reaches the deadline.
@@ -120,8 +123,8 @@ pub fn time_presses(
         row = row.union(r);
     }
     let band = band(row, t.scale());
-    if erase(t, 1, band) > 0 {
-        return Err("another window of the app came to the front: the first letter is left in the measured window".into());
+    if let Some(stopped) = erase(t, 1, band) {
+        return Err(stopped);
     }
     settled?;
     log(&format!("typing row: pixels {}..{}", band.0, band.1));
@@ -135,15 +138,13 @@ pub fn time_presses(
     if typed > 0 && !matches!(result, Ok(Ok(_))) {
         log(&format!("erasing {typed} letters"));
     }
-    let left = erase(t, typed, band);
+    let stopped = erase(t, typed, band);
     let result = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    if left > 0 {
-        let why = result.err().map(|e| format!("{e}; ")).unwrap_or_default();
-        return Err(format!(
-            "{why}another window of the app came to the front: {left} letters of keylat's are left in the measured window"
-        ));
+    match (result, stopped) {
+        (result, None) => result,
+        (Ok(_), Some(stopped)) => Err(stopped),
+        (Err(e), Some(stopped)) => Err(format!("{e}; {stopped}")),
     }
-    result
 }
 
 /// The timed letters. `typed` counts the letters on the row now: only letters that showed,
@@ -161,9 +162,10 @@ fn timed(
     let total = s.warmup + s.samples;
     for i in 0..total {
         if *typed >= s.line {
-            *typed = erase(t, *typed, band);
-            if *typed > 0 {
-                return Err("erasing stopped".into());
+            let stopped = erase(t, *typed, band);
+            *typed = 0;
+            if let Some(stopped) = stopped {
+                return Err(stopped);
             }
         }
         // Presses land at random points of the display's refresh cycle.
@@ -190,7 +192,7 @@ fn timed(
                 }
                 in_a_row += 1;
                 if in_a_row == 3 {
-                    return Err("three presses in a row changed nothing on the typing row".into());
+                    return Err("three presses in a row changed nothing on the typing row (is the line, --line letters, wider than the window?)".into());
                 }
             }
         }
@@ -282,12 +284,20 @@ fn front(t: &mut impl Target) -> Result<(), String> {
 
 /// Erases `typed` letters, each time waiting for the row to change and then to be still, so
 /// that a late redraw after a Backspace cannot pass for the answer to the next letter. Stops
-/// when the measured window is no longer the app's front window: the Backspaces would go to
-/// another window and erase the person's text. Returns how many letters are left.
-fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) -> usize {
+/// when a Backspace could reach another window: when another window of the app came to its
+/// front, or the measured window closed. Says why when it stopped.
+fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) -> Option<String> {
     for done in 0..typed {
+        let left = typed - done;
+        if !t.exists() {
+            return Some(format!(
+                "the measured window closed: {left} letters of keylat's went with it"
+            ));
+        }
         if !t.ours() {
-            return typed - done;
+            return Some(format!(
+                "another window of the app came to the front: {left} letters of keylat's are left in the measured window"
+            ));
         }
         if !t.visible() {
             // No frames come from a window off screen: nothing to wait for.
@@ -302,7 +312,7 @@ fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) -> usize {
         // erasing goes on regardless.
         let _ = settle(t, |f| on_row(f, band));
     }
-    0
+    None
 }
 
 struct Xorshift(u64);
@@ -350,6 +360,9 @@ impl Target for Live {
     }
     fn visible(&mut self) -> bool {
         keys::on_screen(self.window)
+    }
+    fn exists(&mut self) -> bool {
+        keys::exists(self.window)
     }
     fn interrupted(&mut self) -> bool {
         keys::interrupted()
