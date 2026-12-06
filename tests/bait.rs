@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use keylat::bait::{BaitView, make_bundle};
+use keylat::bait::{BaitView, hold_timers, make_bundle};
 use keylat::pump;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, msg_send};
@@ -17,6 +17,8 @@ type Test = (&'static str, fn(MainThreadMarker));
 fn main() {
     let mtm = MainThreadMarker::new().expect("harness = false runs tests on the main thread");
     let _ = NSApplication::sharedApplication(mtm);
+    // As in the bait itself: the delay tests time a timer.
+    let _timers = hold_timers();
     let tests: [Test; 4] = [
         (
             "a_press_shows_a_block_at_once_without_a_delay",
@@ -147,19 +149,32 @@ fn with_a_delay_the_block_shows_after_it_and_not_before(mtm: MainThreadMarker) {
         0,
         "nothing 40 ms later: timers never fire early"
     );
-    while v.blocks() == 0 && start.elapsed() < Duration::from_secs(2) {
-        pump(Duration::from_millis(1));
-    }
-    assert_eq!(v.blocks(), 1, "the block after the delay");
-    assert!(
-        start.elapsed() >= Duration::from_millis(50),
-        "{:?}",
-        start.elapsed()
-    );
+    let shown = wait_for(&v, 1, start);
+    assert!(shown >= Duration::from_millis(50), "shown after {shown:?}");
+
+    // How late the timer fires is the self-test's business: it measures the whole chain.
+    let start = Instant::now();
     press(&v, 51);
     assert_eq!(v.blocks(), 1, "the erase waits for the delay too");
-    pump(Duration::from_millis(100));
-    assert_eq!(v.blocks(), 0);
+    let erased = wait_for(&v, 0, start);
+    assert!(
+        erased >= Duration::from_millis(50),
+        "erased after {erased:?}"
+    );
+    println!("  50 ms timer: shown after {shown:?}, erased after {erased:?}");
+}
+
+/// Runs the run loop until the view shows `blocks` blocks; the time it took from `start`.
+fn wait_for(v: &BaitView, blocks: usize, start: Instant) -> Duration {
+    while v.blocks() != blocks {
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{} blocks, not {blocks}, after 5 s",
+            v.blocks()
+        );
+        pump(Duration::from_millis(1));
+    }
+    start.elapsed()
 }
 
 fn the_bundle_holds_the_executable_and_names_it() {
