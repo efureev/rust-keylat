@@ -143,12 +143,8 @@ fn with_a_delay_the_block_shows_after_it_and_not_before(mtm: MainThreadMarker) {
     let start = Instant::now();
     press(&v, 0);
     assert_eq!(v.blocks(), 0, "nothing at the press");
-    pump(Duration::from_millis(40));
-    assert_eq!(
-        v.blocks(),
-        0,
-        "nothing 40 ms later: timers never fire early"
-    );
+    // The block must not show before the delay: the bait's timer fires early and waits out
+    // the rest on the clock, inside the run loop, so the check is on the time it showed.
     let shown = wait_for(&v, 1, start);
     assert!(shown >= Duration::from_millis(50), "shown after {shown:?}");
 

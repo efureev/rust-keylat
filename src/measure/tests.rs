@@ -32,8 +32,16 @@ struct Fake {
     noise: bool,
     /// The app leaves the front after this many presses.
     front_for: Option<usize>,
+    /// Each letter redraws the row once more, this long after it showed.
+    echo: Option<u64>,
+    /// Each letter keeps changing the row every 50 ms for 2 s.
+    flicker: bool,
+    /// Ctrl-C after this many letters.
+    interrupt_after: Option<usize>,
+    letters_after_focus_lost: usize,
+    /// Backspaces with no letter of keylat's left to erase: they would erase the person's text.
+    over_erased: usize,
     presses: usize,
-    presses_after_focus_lost: usize,
     letters: usize,
     /// Letters on the row now, and the most there ever were.
     typed: i64,
@@ -56,8 +64,12 @@ impl Fake {
             next_blink: 500 * MS,
             noise: false,
             front_for: None,
+            echo: None,
+            flicker: false,
+            interrupt_after: None,
+            letters_after_focus_lost: 0,
+            over_erased: 0,
             presses: 0,
-            presses_after_focus_lost: 0,
             letters: 0,
             typed: 0,
             most_typed: 0,
@@ -93,15 +105,18 @@ impl Target for Fake {
         2.0
     }
     fn press(&mut self, code: u16) {
-        if !self.in_front() {
-            self.presses_after_focus_lost += 1;
-        }
+        let in_front = self.in_front();
         self.presses += 1;
         if code == keys::BACKSPACE {
-            // Like a tty: Backspace at the start of the line erases nothing.
+            if self.typed == 0 {
+                self.over_erased += 1;
+            }
             self.typed = (self.typed - 1).max(0);
             self.show(self.now + 5 * MS, ROW);
             return;
+        }
+        if !in_front {
+            self.letters_after_focus_lost += 1;
         }
         self.letters += 1;
         if self
@@ -126,10 +141,22 @@ impl Target for Fake {
                 },
             );
         }
-        self.show(self.now + self.latency, ROW);
+        let shown = self.now + self.latency;
+        self.show(shown, ROW);
+        if let Some(echo) = self.echo {
+            self.show(shown + echo * MS, ROW);
+        }
+        if self.flicker {
+            for i in 1..=40 {
+                self.show(shown + i * 50 * MS, ROW);
+            }
+        }
     }
     fn in_front(&mut self) -> bool {
         self.front_for.is_none_or(|n| self.presses < n)
+    }
+    fn interrupted(&mut self) -> bool {
+        self.interrupt_after.is_some_and(|n| self.letters >= n)
     }
     fn frame(&mut self, deadline: u64) -> Option<Frame> {
         if self.blink
@@ -249,17 +276,20 @@ fn a_window_that_shows_nothing_is_refused() {
 }
 
 #[test]
-fn a_lost_press_is_counted_and_the_run_goes_on() {
+fn a_lost_press_is_counted_and_never_erased() {
     let mut fake = Fake::new(10);
     fake.lose_every = Some(5);
     let out = run(&mut fake, &settings(100)).unwrap();
-    // Letters 5, 10, … are lost: the row letter is the 1st, so timed letters are 12..=111.
-    assert_eq!(out.lost, (2..=111).filter(|n| n % 5 == 0).count());
-    assert_eq!(
-        out.latency.len() + (12..=111).filter(|n| n % 5 == 0).count(),
-        100
-    );
+    // Letters 5, 10, … are lost. The row letter is the 1st, the warm-up 2..=11, and the timed
+    // letters 12..=111: only these count as lost.
+    let lost = (12..=111).filter(|n| n % 5 == 0).count();
+    assert_eq!(out.lost, lost);
+    assert_eq!(out.latency.len(), 100 - lost);
     assert_eq!(fake.typed, 0);
+    assert_eq!(
+        fake.over_erased, 0,
+        "a Backspace for a letter that never showed"
+    );
 }
 
 #[test]
@@ -272,6 +302,7 @@ fn three_lost_presses_in_a_row_stop_the_run() {
     let err = time_presses(&mut fake, &settings(10), &mut |_| {}).unwrap_err();
     assert!(err.contains("three presses in a row"), "{err}");
     assert_eq!(fake.inner.letters, 1 + 3);
+    assert_eq!((fake.inner.typed, fake.inner.over_erased), (0, 0));
 }
 
 /// Shows the first `after` letters, then none.
@@ -300,6 +331,9 @@ impl Target for LoseAfter {
     fn in_front(&mut self) -> bool {
         self.inner.in_front()
     }
+    fn interrupted(&mut self) -> bool {
+        self.inner.interrupted()
+    }
     fn frame(&mut self, deadline: u64) -> Option<Frame> {
         self.inner.frame(deadline)
     }
@@ -312,12 +346,41 @@ impl Target for LoseAfter {
 }
 
 #[test]
-fn another_app_in_front_stops_the_run_without_another_press() {
+fn another_app_in_front_stops_the_letters_and_erases_what_showed() {
     let mut fake = Fake::new(10);
     fake.front_for = Some(30);
     let err = run(&mut fake, &settings(100)).unwrap_err();
     assert!(err.contains("another app came to the front"), "{err}");
-    assert_eq!(fake.presses_after_focus_lost, 0);
+    assert_eq!(fake.letters_after_focus_lost, 0);
+    assert_eq!((fake.typed, fake.over_erased), (0, 0));
+}
+
+#[test]
+fn ctrl_c_stops_the_letters_and_erases_what_showed() {
+    let mut fake = Fake::new(10);
+    fake.interrupt_after = Some(25);
+    let err = run(&mut fake, &settings(100)).unwrap_err();
+    assert_eq!(err, "interrupted");
+    assert_eq!(fake.letters, 25);
+    assert_eq!((fake.typed, fake.over_erased), (0, 0));
+}
+
+#[test]
+fn a_late_redraw_of_one_press_is_not_the_answer_to_the_next() {
+    let mut fake = Fake::new(50);
+    fake.echo = Some(70);
+    let out = run(&mut fake, &settings(100)).unwrap();
+    assert!(out.latency.iter().all(|&x| x == 50.0), "{:?}", out.latency);
+    assert_eq!(fake.typed, 0);
+}
+
+#[test]
+fn a_row_that_keeps_changing_after_a_press_is_refused() {
+    let mut fake = Fake::new(10);
+    fake.flicker = true;
+    let err = run(&mut fake, &settings(10)).unwrap_err();
+    assert!(err.contains("kept changing"), "{err}");
+    assert_eq!((fake.typed, fake.over_erased), (0, 0));
 }
 
 #[test]

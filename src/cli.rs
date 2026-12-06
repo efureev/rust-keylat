@@ -270,5 +270,20 @@ mod tests {
                 .contains("--samples: not a number")
         );
         assert!(parse("measure --app A --samples 0").is_err());
+        assert_eq!(
+            parse("measure --app --json").unwrap_err(),
+            "--app needs a name"
+        );
+        assert!(
+            parse("measure --app A --line 201")
+                .unwrap_err()
+                .contains("at most 200")
+        );
+        assert!(
+            parse("selftest --line 51")
+                .unwrap_err()
+                .contains("holds 50 letters")
+        );
+        assert!(parse("selftest --line 50").is_ok());
     }
 }
