@@ -9,12 +9,15 @@ use std::time::{Duration, Instant};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent, NSRectFill,
     NSView, NSWindow, NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
+use objc2_foundation::{
+    NSActivityOptions, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSTimer,
+};
 
 use crate::pump;
 
@@ -98,9 +101,20 @@ impl BaitView {
     }
 }
 
+/// Keeps the process's timers on time while the returned token lives. Without it macOS may
+/// coalesce or delay the timers of an app (App Nap), and the bait's delay would grow by
+/// however late its timer fires: the self-test would measure that lateness.
+pub fn hold_timers() -> Retained<ProtocolObject<dyn NSObjectProtocol>> {
+    NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+        NSActivityOptions::UserInteractive,
+        &NSString::from_str("keylat bait: key presses shown after an exact delay"),
+    )
+}
+
 /// Runs the bait window until the process is killed.
 pub fn run(delay_ms: f64, pid_file: Option<PathBuf>) -> ! {
     let mtm = MainThreadMarker::new().expect("the bait runs on the main thread");
+    let _timers = hold_timers();
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(640.0, 120.0));
