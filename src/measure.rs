@@ -204,6 +204,11 @@ fn timed(
     Ok(out)
 }
 
+/// "1 letter of keylat's", "2 letters of keylat's".
+pub fn letters(n: usize) -> String {
+    format!("{n} letter{} of keylat's", if n == 1 { "" } else { "s" })
+}
+
 /// Whether no window other than `ours` is the app's front window. None means the app has no
 /// window on screen now: ours is off screen, not replaced.
 pub fn no_other_window(front: Option<u32>, ours: u32) -> bool {
@@ -291,12 +296,14 @@ fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) -> Option<Stri
         let left = typed - done;
         if !t.exists() {
             return Some(format!(
-                "the measured window closed: {left} letters of keylat's went with it"
+                "the measured window closed: {} went with it",
+                letters(left)
             ));
         }
         if !t.ours() {
+            let (n, are) = (letters(left), if left == 1 { "is" } else { "are" });
             return Some(format!(
-                "another window of the app came to the front: {left} letters of keylat's are left in the measured window"
+                "another window of the app came to the front: {n} {are} left in the measured window"
             ));
         }
         if !t.visible() {

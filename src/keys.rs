@@ -95,10 +95,13 @@ pub fn request_access() {
 
 /// The windows on screen, front to back: owner pid, level and window number.
 fn on_screen_windows() -> Vec<(i64, i64, u32)> {
-    let Some(list) = CGWindowListCopyWindowInfo(
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
-        kCGNullWindowID,
-    ) else {
+    window_list(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements)
+}
+
+/// The windows in the list Core Graphics gives for these options: owner pid, level and
+/// window number.
+fn window_list(options: CGWindowListOption) -> Vec<(i64, i64, u32)> {
+    let Some(list) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) else {
         return Vec::new();
     };
     // SAFETY: CFArray and NSArray are toll-free bridged; the window list holds one
@@ -137,10 +140,13 @@ pub fn front_window(pid: i32) -> Option<u32> {
         .map(|(_, _, number)| number)
 }
 
-/// Whether the window still exists, on screen or not: a closed window is gone from every list.
+/// Whether the window still exists, on screen or not. The list of all windows holds hidden
+/// and minimized ones too, and loses a window when it closes; asking for the one window
+/// (OptionIncludingWindow) answers nothing for a hidden one.
 pub fn exists(window: u32) -> bool {
-    CGWindowListCopyWindowInfo(CGWindowListOption::OptionIncludingWindow, window)
-        .is_some_and(|list| list.count() > 0)
+    window_list(CGWindowListOption::OptionAll)
+        .iter()
+        .any(|&(_, _, number)| number == window)
 }
 
 /// Whether the window is on screen now: not on another desktop, hidden or minimized.
