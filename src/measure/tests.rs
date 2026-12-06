@@ -32,6 +32,10 @@ struct Fake {
     noise: bool,
     /// The app leaves the front after this many presses.
     front_for: Option<usize>,
+    /// Another window of the app becomes its front window after this many presses.
+    window_for: Option<usize>,
+    /// Presses that went to another window of the app.
+    presses_in_other_window: usize,
     /// Each key redraws the row once more, this long after it showed.
     echo: Option<u64>,
     /// Each letter keeps changing the row every 50 ms for 2 s.
@@ -66,6 +70,8 @@ impl Fake {
             next_blink: 500 * MS,
             noise: false,
             front_for: None,
+            window_for: None,
+            presses_in_other_window: 0,
             echo: None,
             flicker: false,
             interrupt_after: None,
@@ -109,6 +115,11 @@ impl Target for Fake {
     }
     fn press(&mut self, code: u16) {
         let in_front = self.in_front();
+        if !self.ours() {
+            self.presses_in_other_window += 1;
+            self.presses += 1;
+            return;
+        }
         self.presses += 1;
         if code == keys::BACKSPACE {
             if self.typed == 0 {
@@ -160,7 +171,10 @@ impl Target for Fake {
         }
     }
     fn in_front(&mut self) -> bool {
-        self.front_for.is_none_or(|n| self.presses < n)
+        self.front_for.is_none_or(|n| self.presses < n) && self.ours()
+    }
+    fn ours(&mut self) -> bool {
+        self.window_for.is_none_or(|n| self.presses < n)
     }
     fn interrupted(&mut self) -> bool {
         self.interrupt_after.is_some_and(|n| self.letters >= n)
@@ -341,6 +355,9 @@ impl Target for LoseAfter {
     fn in_front(&mut self) -> bool {
         self.inner.in_front()
     }
+    fn ours(&mut self) -> bool {
+        self.inner.ours()
+    }
     fn interrupted(&mut self) -> bool {
         self.inner.interrupted()
     }
@@ -360,9 +377,33 @@ fn another_app_in_front_stops_the_letters_and_erases_what_showed() {
     let mut fake = Fake::new(10);
     fake.front_for = Some(30);
     let err = run(&mut fake, &settings(100)).unwrap_err();
-    assert!(err.contains("another app came to the front"), "{err}");
+    assert!(
+        err.contains("another app or window came to the front"),
+        "{err}"
+    );
     assert_eq!(fake.letters_after_focus_lost, 0);
     assert_eq!((fake.typed, fake.over_erased), (0, 0));
+}
+
+#[test]
+fn another_window_of_the_app_in_front_gets_no_letter_and_no_backspace() {
+    let mut fake = Fake::new(10);
+    fake.window_for = Some(30);
+    let err = run(&mut fake, &settings(100)).unwrap_err();
+    assert!(
+        err.contains("another app or window came to the front"),
+        "{err}"
+    );
+    assert_eq!(
+        fake.presses_in_other_window, 0,
+        "a key went to the person's window"
+    );
+    // The letters stay in the measured window, and keylat says how many.
+    assert!(
+        err.contains(&format!("{} letters of keylat's are left", fake.typed)),
+        "{err}"
+    );
+    assert!(fake.typed > 0);
 }
 
 #[test]

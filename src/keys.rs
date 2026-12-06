@@ -206,7 +206,30 @@ mod tests {
     }
 
     #[test]
-    fn stop_signals_are_noted_and_only_a_second_ctrl_c_exits() {
+    fn a_second_ctrl_c_exits_at_once() {
+        // The exit has to happen in a process of its own: this test runs itself again.
+        if std::env::var_os("KEYLAT_SECOND_CTRL_C").is_some() {
+            catch_interrupt();
+            for _ in 0..2 {
+                // SAFETY: raising a signal whose handler sets an atomic or calls _exit.
+                unsafe { libc::raise(libc::SIGINT) };
+            }
+            std::process::exit(0);
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "keys::tests::a_second_ctrl_c_exits_at_once",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("KEYLAT_SECOND_CTRL_C", "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(130));
+    }
+
+    #[test]
+    fn other_stop_signals_never_exit_at_once() {
         catch_interrupt();
         assert!(!interrupted());
         // Closing a terminal can send SIGHUP twice; SIGTERM may come twice too. Neither may
