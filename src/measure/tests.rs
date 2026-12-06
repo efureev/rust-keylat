@@ -441,7 +441,7 @@ fn another_window_of_the_app_in_front_gets_no_letter_and_no_backspace() {
     );
     // The letters stay in the measured window, and keylat says how many.
     assert!(
-        err.contains(&format!("{} letters of keylat's are left", fake.typed)),
+        err.contains(&format!("{} are left", letters(fake.typed as usize))),
         "{err}"
     );
     assert!(fake.typed > 0);
@@ -471,7 +471,7 @@ fn a_closed_window_gets_no_backspace() {
     let err = run(&mut fake, &settings(100)).unwrap_err();
     assert!(err.contains("the measured window closed"), "{err}");
     assert!(
-        err.contains(&format!("{} letters of keylat's went with it", fake.typed)),
+        err.contains(&format!("{} went with it", letters(fake.typed as usize))),
         "{err}"
     );
     assert_eq!(
@@ -580,4 +580,10 @@ fn only_another_window_in_front_is_not_ours() {
     assert!(no_other_window(Some(7), 7));
     assert!(no_other_window(None, 7), "off screen is not replaced");
     assert!(!no_other_window(Some(8), 7));
+}
+
+#[test]
+fn one_letter_is_one_letter() {
+    assert_eq!(letters(1), "1 letter of keylat's");
+    assert_eq!(letters(2), "2 letters of keylat's");
 }

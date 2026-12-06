@@ -58,6 +58,7 @@ bundles of self-tests that are gone.
 |---|---|---|
 | Unit tests: the algorithm against the scripted window; the frame sink on synthetic Core Media buffers (row padding, frame status, size changes); the clock, statistics, the command line, the output | `cargo test` | any Mac, CI |
 | The bait view, off screen on the main thread: a block per press, after the delay and not before, Backspace; the bundle | `cargo test --test bait` | any Mac, CI |
+| The window checks against the window server, with a transparent window outside the screen: off screen it still exists, closed it does not | `cargo test --test windows` | any Mac, CI |
 | The binary: usage, exit codes, `check`, `measure` without the permissions or the app | `cargo test --test cli` | any Mac, CI |
 | Documents: both languages, links | `cargo test --test docs` | any Mac, CI |
 | Every `unsafe` has a `SAFETY:` comment | `cargo test --test safety` | any Mac, CI |

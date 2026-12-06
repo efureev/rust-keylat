@@ -28,5 +28,9 @@ libc = "0.2"
 name = "bait"
 harness = false
 
+[[test]]
+name = "windows"
+harness = false
+
 [profile.release]
 debug = "line-tables-only"
