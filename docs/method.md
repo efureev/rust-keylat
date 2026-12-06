@@ -80,7 +80,8 @@ given Mac and keyboard. That amount is the same for every app, so differences be
 key press, through ordinary AppKit drawing. It runs twice:
 
 1. the block is drawn at once;
-2. the block is drawn after a timer of `--delay` ms (50 by default).
+2. the block is drawn `--delay` ms later (50 by default). A timer wakes the bait 8 ms early and the rest is waited
+   out on the clock, because timers fire up to a few milliseconds late.
 
 keylat measures both. The difference between the two means must equal the delay within 3 ms. If keylat
 mistimed the presses or the frames, or picked the wrong frames, the difference would be off.

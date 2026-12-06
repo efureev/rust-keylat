@@ -21,6 +21,10 @@ use objc2_foundation::{
 
 use crate::pump;
 
+/// How much earlier than due the bait's timer fires: more than timers are late, so the
+/// rest of the wait is on the clock.
+const EARLY: Duration = Duration::from_millis(8);
+
 const BLOCK: NSSize = NSSize {
     width: 10.0,
     height: 20.0,
@@ -70,10 +74,20 @@ define_class!(
                 self.apply(step);
                 return;
             }
+            // Timers fire up to a few milliseconds late, and that lateness would add to the
+            // delay the self-test checks. So the timer fires early, and the last stretch is
+            // waited out on the clock.
+            let due = Instant::now() + Duration::from_secs_f64(delay);
             let this = self.retain();
-            let block = RcBlock::new(move |_| this.apply(step));
+            let block = RcBlock::new(move |_| {
+                while Instant::now() < due {
+                    std::hint::spin_loop();
+                }
+                this.apply(step);
+            });
+            let early = (delay - EARLY.as_secs_f64()).max(0.0);
             // SAFETY: the timer runs on this (main) thread's run loop, where the view lives.
-            unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(delay, false, &block) };
+            unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(early, false, &block) };
         }
     }
 );
