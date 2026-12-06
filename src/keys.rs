@@ -196,4 +196,20 @@ mod tests {
         assert!(is_own(parent(std::process::id() as i32).unwrap()));
         assert!(!is_own(i32::MAX));
     }
+
+    #[test]
+    fn the_parent_of_a_root_process_is_readable() {
+        // launchd belongs to root, as does the login process between Terminal and its shell.
+        assert_eq!(parent(1), Some(0));
+    }
+
+    #[test]
+    fn a_stop_signal_is_caught_and_noted() {
+        catch_interrupt();
+        assert!(!interrupted());
+        // SAFETY: raising a signal whose handler only sets an atomic.
+        unsafe { libc::raise(libc::SIGTERM) };
+        assert!(interrupted());
+        INTERRUPTED.store(false, Ordering::SeqCst);
+    }
 }

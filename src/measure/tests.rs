@@ -32,7 +32,7 @@ struct Fake {
     noise: bool,
     /// The app leaves the front after this many presses.
     front_for: Option<usize>,
-    /// Each letter redraws the row once more, this long after it showed.
+    /// Each key redraws the row once more, this long after it showed.
     echo: Option<u64>,
     /// Each letter keeps changing the row every 50 ms for 2 s.
     flicker: bool,
@@ -112,7 +112,11 @@ impl Target for Fake {
                 self.over_erased += 1;
             }
             self.typed = (self.typed - 1).max(0);
-            self.show(self.now + 5 * MS, ROW);
+            let shown = self.now + 5 * MS;
+            self.show(shown, ROW);
+            if let Some(echo) = self.echo {
+                self.show(shown + echo * MS, ROW);
+            }
             return;
         }
         if !in_front {
@@ -366,10 +370,28 @@ fn ctrl_c_stops_the_letters_and_erases_what_showed() {
 }
 
 #[test]
+fn ctrl_c_before_the_first_letter_types_nothing() {
+    let mut fake = Fake::new(10);
+    fake.interrupt_after = Some(0);
+    let err = run(&mut fake, &settings(10)).unwrap_err();
+    assert_eq!(err, "interrupted");
+    assert_eq!(fake.presses, 0);
+}
+
+#[test]
 fn a_late_redraw_of_one_press_is_not_the_answer_to_the_next() {
     let mut fake = Fake::new(50);
-    fake.echo = Some(70);
-    let out = run(&mut fake, &settings(100)).unwrap();
+    fake.echo = Some(80);
+    // Short lines: many letters come right after a line was erased.
+    let out = run(
+        &mut fake,
+        &Settings {
+            samples: 100,
+            warmup: 10,
+            line: 10,
+        },
+    )
+    .unwrap();
     assert!(out.latency.iter().all(|&x| x == 50.0), "{:?}", out.latency);
     assert_eq!(fake.typed, 0);
 }
