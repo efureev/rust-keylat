@@ -1,0 +1,358 @@
+//! The run against a scripted window: virtual time in nanoseconds, a letter shows after a
+//! set delay, and the window can blink, lose presses, send stray frames or lose focus.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use super::*;
+
+const MS: u64 = 1_000_000;
+/// The typing row of the scripted window, in pixels.
+const ROW: Rect = Rect {
+    x0: 10,
+    y0: 100,
+    x1: 30,
+    y1: 140,
+};
+
+struct Fake {
+    now: u64,
+    frames: VecDeque<Frame>,
+    /// Delay from a letter press to its frame on screen.
+    latency: u64,
+    /// The capture's delay after the frame is on screen.
+    capture: u64,
+    /// Every n-th letter press shows nothing.
+    lose_every: Option<usize>,
+    /// The window changes every 500 ms on its own.
+    blink: bool,
+    next_blink: u64,
+    /// Every letter press after the first also brings a late frame from before the press
+    /// and a change elsewhere in the window.
+    noise: bool,
+    /// The app leaves the front after this many presses.
+    front_for: Option<usize>,
+    presses: usize,
+    presses_after_focus_lost: usize,
+    letters: usize,
+    /// Letters on the row now, and the most there ever were.
+    typed: i64,
+    most_typed: i64,
+}
+
+impl Fake {
+    fn new(latency_ms: u64) -> Fake {
+        Fake {
+            now: 0,
+            frames: VecDeque::from([Frame {
+                display: 0,
+                arrived: MS,
+                changed: None,
+            }]),
+            latency: latency_ms * MS,
+            capture: 2 * MS,
+            lose_every: None,
+            blink: false,
+            next_blink: 500 * MS,
+            noise: false,
+            front_for: None,
+            presses: 0,
+            presses_after_focus_lost: 0,
+            letters: 0,
+            typed: 0,
+            most_typed: 0,
+        }
+    }
+
+    fn show(&mut self, display: u64, changed: Rect) {
+        let f = Frame {
+            display,
+            arrived: display + self.capture,
+            changed: Some(changed),
+        };
+        let at = self
+            .frames
+            .iter()
+            .position(|g| g.arrived > f.arrived)
+            .unwrap_or(self.frames.len());
+        self.frames.insert(at, f);
+    }
+}
+
+impl Target for Fake {
+    fn now(&mut self) -> u64 {
+        self.now
+    }
+    fn ticks(&self, d: Duration) -> u64 {
+        d.as_nanos() as u64
+    }
+    fn ms(&self, ticks: i64) -> f64 {
+        ticks as f64 / MS as f64
+    }
+    fn scale(&self) -> f64 {
+        2.0
+    }
+    fn press(&mut self, code: u16) {
+        if !self.in_front() {
+            self.presses_after_focus_lost += 1;
+        }
+        self.presses += 1;
+        if code == keys::BACKSPACE {
+            // Like a tty: Backspace at the start of the line erases nothing.
+            self.typed = (self.typed - 1).max(0);
+            self.show(self.now + 5 * MS, ROW);
+            return;
+        }
+        self.letters += 1;
+        if self
+            .lose_every
+            .is_some_and(|n| self.letters.is_multiple_of(n))
+        {
+            return;
+        }
+        self.typed += 1;
+        self.most_typed = self.most_typed.max(self.typed);
+        // The first letter finds the typing row and must change only that row.
+        if self.noise && self.letters > 1 {
+            // A frame shown before the press that arrives after it, and a change off the row.
+            self.show(self.now - MS / 2, ROW);
+            self.show(
+                self.now + MS,
+                Rect {
+                    x0: 0,
+                    y0: 0,
+                    x1: 50,
+                    y1: 20,
+                },
+            );
+        }
+        self.show(self.now + self.latency, ROW);
+    }
+    fn in_front(&mut self) -> bool {
+        self.front_for.is_none_or(|n| self.presses < n)
+    }
+    fn frame(&mut self, deadline: u64) -> Option<Frame> {
+        if self.blink
+            && self.next_blink <= deadline
+            && self
+                .frames
+                .front()
+                .is_none_or(|f| f.arrived > self.next_blink)
+        {
+            self.now = self.now.max(self.next_blink);
+            self.next_blink += 500 * MS;
+            return Some(Frame {
+                display: self.now,
+                arrived: self.now,
+                changed: Some(ROW),
+            });
+        }
+        match self.frames.front() {
+            Some(f) if f.arrived <= deadline => {
+                self.now = self.now.max(f.arrived);
+                self.frames.pop_front()
+            }
+            _ => {
+                self.now = self.now.max(deadline);
+                None
+            }
+        }
+    }
+    fn drain(&mut self) {
+        while self.frames.front().is_some_and(|f| f.arrived <= self.now) {
+            self.frames.pop_front();
+        }
+    }
+    fn idle(&mut self, d: Duration) {
+        self.now += d.as_nanos() as u64;
+    }
+}
+
+fn settings(samples: usize) -> Settings {
+    Settings {
+        samples,
+        warmup: 10,
+        line: 40,
+    }
+}
+
+fn run(fake: &mut Fake, s: &Settings) -> Result<Samples, String> {
+    time_presses(fake, s, &mut |_| {})
+}
+
+#[test]
+fn each_letter_is_timed_from_the_press_to_its_frame_on_screen() {
+    let mut fake = Fake::new(23);
+    let out = run(&mut fake, &settings(100)).unwrap();
+    assert_eq!(out.latency.len(), 100);
+    assert!(out.latency.iter().all(|&x| x == 23.0), "{:?}", out.latency);
+    assert!(out.arrival.iter().all(|&x| x == 25.0), "{:?}", out.arrival);
+    assert_eq!(out.lost, 0);
+}
+
+#[test]
+fn warmup_letters_are_typed_but_not_counted() {
+    let mut fake = Fake::new(10);
+    let out = run(
+        &mut fake,
+        &Settings {
+            samples: 30,
+            warmup: 7,
+            line: 40,
+        },
+    )
+    .unwrap();
+    assert_eq!(out.latency.len(), 30);
+    // One letter finds the typing row, then the warmup and the timed letters.
+    assert_eq!(fake.letters, 1 + 7 + 30);
+}
+
+#[test]
+fn every_letter_is_erased_and_a_line_never_grows_past_its_length() {
+    let mut fake = Fake::new(10);
+    run(
+        &mut fake,
+        &Settings {
+            samples: 100,
+            warmup: 10,
+            line: 25,
+        },
+    )
+    .unwrap();
+    assert_eq!(fake.typed, 0);
+    assert_eq!(fake.most_typed, 25);
+}
+
+#[test]
+fn frames_from_before_the_press_and_changes_off_the_row_are_not_the_answer() {
+    let mut fake = Fake::new(17);
+    fake.noise = true;
+    let out = run(&mut fake, &settings(50)).unwrap();
+    assert!(out.latency.iter().all(|&x| x == 17.0), "{:?}", out.latency);
+}
+
+#[test]
+fn a_window_that_changes_by_itself_is_refused_before_any_letter() {
+    let mut fake = Fake::new(10);
+    fake.blink = true;
+    let err = run(&mut fake, &settings(10)).unwrap_err();
+    assert!(err.contains("changed with no input"), "{err}");
+    assert_eq!(fake.presses, 0);
+}
+
+#[test]
+fn a_window_that_shows_nothing_is_refused() {
+    let mut fake = Fake::new(10);
+    fake.lose_every = Some(1);
+    let err = run(&mut fake, &settings(10)).unwrap_err();
+    assert!(err.contains("did not change after a key press"), "{err}");
+}
+
+#[test]
+fn a_lost_press_is_counted_and_the_run_goes_on() {
+    let mut fake = Fake::new(10);
+    fake.lose_every = Some(5);
+    let out = run(&mut fake, &settings(100)).unwrap();
+    // Letters 5, 10, … are lost: the row letter is the 1st, so timed letters are 12..=111.
+    assert_eq!(out.lost, (2..=111).filter(|n| n % 5 == 0).count());
+    assert_eq!(
+        out.latency.len() + (12..=111).filter(|n| n % 5 == 0).count(),
+        100
+    );
+    assert_eq!(fake.typed, 0);
+}
+
+#[test]
+fn three_lost_presses_in_a_row_stop_the_run() {
+    // The row letter shows; every letter after it is lost.
+    let mut fake = LoseAfter {
+        inner: Fake::new(10),
+        after: 1,
+    };
+    let err = time_presses(&mut fake, &settings(10), &mut |_| {}).unwrap_err();
+    assert!(err.contains("three presses in a row"), "{err}");
+    assert_eq!(fake.inner.letters, 1 + 3);
+}
+
+/// Shows the first `after` letters, then none.
+struct LoseAfter {
+    inner: Fake,
+    after: usize,
+}
+
+impl Target for LoseAfter {
+    fn now(&mut self) -> u64 {
+        self.inner.now()
+    }
+    fn ticks(&self, d: Duration) -> u64 {
+        self.inner.ticks(d)
+    }
+    fn ms(&self, t: i64) -> f64 {
+        self.inner.ms(t)
+    }
+    fn scale(&self) -> f64 {
+        self.inner.scale()
+    }
+    fn press(&mut self, code: u16) {
+        self.inner.lose_every = (self.inner.letters >= self.after).then_some(1);
+        self.inner.press(code);
+    }
+    fn in_front(&mut self) -> bool {
+        self.inner.in_front()
+    }
+    fn frame(&mut self, deadline: u64) -> Option<Frame> {
+        self.inner.frame(deadline)
+    }
+    fn drain(&mut self) {
+        self.inner.drain();
+    }
+    fn idle(&mut self, d: Duration) {
+        self.inner.idle(d);
+    }
+}
+
+#[test]
+fn another_app_in_front_stops_the_run_without_another_press() {
+    let mut fake = Fake::new(10);
+    fake.front_for = Some(30);
+    let err = run(&mut fake, &settings(100)).unwrap_err();
+    assert!(err.contains("another app came to the front"), "{err}");
+    assert_eq!(fake.presses_after_focus_lost, 0);
+}
+
+#[test]
+fn the_typing_row_has_four_points_to_spare() {
+    assert_eq!(band(ROW, 2.0), (92, 148));
+    assert_eq!(
+        band(
+            Rect {
+                x0: 0,
+                y0: 3,
+                x1: 1,
+                y1: 5
+            },
+            2.0
+        ),
+        (0, 13)
+    );
+    let at = |y0, y1| Frame {
+        display: 0,
+        arrived: 0,
+        changed: Some(Rect {
+            x0: 0,
+            y0,
+            x1: 1,
+            y1,
+        }),
+    };
+    assert!(on_row(&at(140, 150), (92, 148)));
+    assert!(!on_row(&at(148, 150), (92, 148)));
+    assert!(!on_row(
+        &Frame {
+            display: 0,
+            arrived: 0,
+            changed: None
+        },
+        (92, 148)
+    ));
+}

@@ -1,0 +1,196 @@
+//! The bait: a window that shows each key press after a set delay. Measuring it twice, with
+//! no delay and with a known one, checks keylat itself: the two results must differ by the
+//! delay.
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent, NSRectFill,
+    NSView, NSWindow, NSWindowStyleMask,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
+
+use crate::pump;
+
+const BLOCK: NSSize = NSSize {
+    width: 10.0,
+    height: 20.0,
+};
+
+struct Ivars {
+    delay: f64,
+    count: Cell<usize>,
+}
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements; BaitView adds no Drop.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "KeylatBaitView"]
+    #[ivars = Ivars]
+    struct BaitView;
+
+    impl BaitView {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            NSColor::whiteColor().setFill();
+            NSRectFill(self.bounds());
+            NSColor::blackColor().setFill();
+            for i in 0..self.ivars().count.get() {
+                let origin = NSPoint::new(20.0 + i as f64 * (BLOCK.width + 2.0), 30.0);
+                NSRectFill(NSRect::new(origin, BLOCK));
+            }
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            let step = if event.keyCode() == 51 { -1 } else { 1 };
+            let delay = self.ivars().delay;
+            if delay == 0.0 {
+                self.apply(step);
+                return;
+            }
+            let this = self.retain();
+            let block = RcBlock::new(move |_| this.apply(step));
+            // SAFETY: the timer runs on this (main) thread's run loop, where the view lives.
+            unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(delay, false, &block) };
+        }
+    }
+);
+
+impl BaitView {
+    fn new(mtm: MainThreadMarker, delay: f64) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Ivars {
+            delay,
+            count: Cell::new(0),
+        });
+        // SAFETY: NSView's designated initializer, on an allocated object whose ivars are set.
+        unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    fn apply(&self, step: isize) {
+        let count = &self.ivars().count;
+        count.set(count.get().saturating_add_signed(step));
+        self.setNeedsDisplay(true);
+    }
+}
+
+/// Runs the bait window until the process is killed.
+pub fn run(delay_ms: f64, pid_file: Option<PathBuf>) -> ! {
+    let mtm = MainThreadMarker::new().expect("the bait runs on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(640.0, 120.0));
+    let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
+    // SAFETY: a plain initializer; the window is kept until the process ends.
+    let window = unsafe {
+        NSWindow::initWithContentRect_styleMask_backing_defer(
+            NSWindow::alloc(mtm),
+            rect,
+            style,
+            NSBackingStoreType::Buffered,
+            false,
+        )
+    };
+    // SAFETY: the window stays alive for the whole process anyway.
+    unsafe { window.setReleasedWhenClosed(false) };
+    window.setTitle(&NSString::from_str(&format!("keylat bait, {delay_ms} ms")));
+    let view = BaitView::new(mtm, delay_ms / 1000.0);
+    window.setContentView(Some(&view));
+    window.makeFirstResponder(Some(&view));
+    window.center();
+    window.makeKeyAndOrderFront(None);
+    app.activate();
+    if let Some(path) = pid_file {
+        std::fs::write(path, std::process::id().to_string()).expect("the pid file");
+    }
+    app.run();
+    std::process::exit(0)
+}
+
+/// A running bait app, killed when dropped.
+pub struct Bait {
+    pub pid: i32,
+}
+
+impl Drop for Bait {
+    fn drop(&mut self) {
+        // SAFETY: kill has no memory preconditions.
+        unsafe { libc::kill(self.pid, libc::SIGTERM) };
+    }
+}
+
+/// Starts the bait as an app bundle around this executable, so that Launch Services brings
+/// it to the front like any app.
+pub fn launch(delay_ms: f64) -> Result<Bait, String> {
+    let dir = std::env::temp_dir().join(format!("keylat-bait-{}", std::process::id()));
+    let bundle = make_bundle(&dir).map_err(|e| format!("the bait bundle: {e}"))?;
+    let pid_file = dir.join(format!("pid-{delay_ms}"));
+    let _ = std::fs::remove_file(&pid_file);
+    let status = Command::new("/usr/bin/open")
+        .arg("-n")
+        .arg(&bundle)
+        .args([
+            "--args",
+            "bait",
+            "--delay",
+            &delay_ms.to_string(),
+            "--pid-file",
+        ])
+        .arg(&pid_file)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("open {} failed", bundle.display()));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Some(pid) = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+        {
+            return Ok(Bait { pid });
+        }
+        pump(Duration::from_millis(50));
+    }
+    Err("the bait did not start".into())
+}
+
+fn make_bundle(dir: &Path) -> std::io::Result<PathBuf> {
+    let bundle = dir.join("Keylat Bait.app");
+    let macos = bundle.join("Contents/MacOS");
+    std::fs::create_dir_all(&macos)?;
+    std::fs::copy(std::env::current_exe()?, macos.join("keylat"))?;
+    std::fs::write(
+        bundle.join("Contents/Info.plist"),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>keylat</string>
+  <key>CFBundleIdentifier</key><string>dev.keylat.bait</string>
+  <key>CFBundleName</key><string>Keylat Bait</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"#,
+    )?;
+    Ok(bundle)
+}
