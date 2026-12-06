@@ -39,15 +39,20 @@ pub fn frontmost() -> Option<i32> {
 }
 
 /// Brings the app to the front: through Launch Services, as the Dock does, since macOS 14
-/// lets an app that is not in front ask for activation but not take it.
+/// lets an app that is not in front ask for activation but not take it. Launch Services
+/// picks an app by its bundle, not by its pid, so with several instances of one bundle only
+/// a direct request can reach the right one, and macOS may refuse it.
 pub fn bring_front(pid: i32) -> Result<(), String> {
     if frontmost() == Some(pid) {
         return Ok(());
     }
     let app = NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
         .ok_or_else(|| format!("no app with pid {pid}"))?;
+    let instances = app.bundleIdentifier().map_or(1, |id| {
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&id).count()
+    });
     match app.bundleURL().and_then(|u| u.path()) {
-        Some(path) => {
+        Some(path) if instances == 1 => {
             let status = Command::new("/usr/bin/open")
                 .arg("-a")
                 .arg(path.to_string())
@@ -57,7 +62,7 @@ pub fn bring_front(pid: i32) -> Result<(), String> {
                 return Err(format!("open -a {path} failed"));
             }
         }
-        None => {
+        _ => {
             app.activateWithOptions(NSApplicationActivationOptions::empty());
         }
     }
@@ -69,6 +74,11 @@ pub fn bring_front(pid: i32) -> Result<(), String> {
             return Ok(());
         }
         pump(Duration::from_millis(20));
+    }
+    if instances > 1 {
+        return Err(format!(
+            "pid {pid} is one of {instances} instances of its app, and macOS did not bring it to the front: bring it to the front yourself, then run keylat again"
+        ));
     }
     Err(format!("could not bring pid {pid} to the front"))
 }

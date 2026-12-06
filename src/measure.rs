@@ -66,8 +66,6 @@ pub trait Target {
     fn interrupted(&mut self) -> bool;
     /// The next frame, or None once host time reaches the deadline.
     fn frame(&mut self, deadline: u64) -> Option<Frame>;
-    /// Drops the frames that have already arrived.
-    fn drain(&mut self);
     /// Lets time pass.
     fn idle(&mut self, d: Duration);
 }
@@ -123,7 +121,8 @@ pub fn time_presses(
         row = row.union(r);
     }
     let band = band(row, t.scale());
-    if let Some(stopped) = erase(t, 1, band) {
+    let row = Row::new(band);
+    if let Some(stopped) = erase(t, 1, &row) {
         return Err(stopped);
     }
     settled?;
@@ -133,12 +132,12 @@ pub fn time_presses(
     // Erase also when something panics in the middle (a failed write to a closed terminal,
     // say): the letters must not stay behind.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        timed(t, s, band, &mut typed, log)
+        timed(t, s, &row, &mut typed, log)
     }));
     if typed > 0 && !matches!(result, Ok(Ok(_))) {
         log(&format!("erasing {}", letters(typed)));
     }
-    let stopped = erase(t, typed, band);
+    let stopped = erase(t, typed, &row);
     let result = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
     match (result, stopped) {
         (result, None) => result,
@@ -152,7 +151,7 @@ pub fn time_presses(
 fn timed(
     t: &mut impl Target,
     s: &Settings,
-    band: (usize, usize),
+    row: &Row,
     typed: &mut usize,
     log: &mut dyn FnMut(&str),
 ) -> Result<Samples, String> {
@@ -162,7 +161,7 @@ fn timed(
     let total = s.warmup + s.samples;
     for i in 0..total {
         if *typed >= s.line {
-            let stopped = erase(t, *typed, band);
+            let stopped = erase(t, *typed, row);
             *typed = 0;
             if let Some(stopped) = stopped {
                 return Err(stopped);
@@ -174,10 +173,13 @@ fn timed(
             return Err("interrupted".into());
         }
         front(t)?;
-        t.drain();
+        row.look(t);
+        if let Some(why) = row.strayed() {
+            return Err(why);
+        }
         let t0 = t.now();
         t.press(keys::LETTER);
-        match next(t, TIMEOUT, |f| f.display >= t0 && on_row(f, band)) {
+        match next(t, TIMEOUT, |f| row.on(f) && f.display >= t0) {
             Some(f) => {
                 *typed += 1;
                 in_a_row = 0;
@@ -196,7 +198,7 @@ fn timed(
                 }
             }
         }
-        settle(t, |f| on_row(f, band))?;
+        settle(t, |f| row.on(f))?;
         if (i + 1) % 50 == 0 {
             log(&format!("{} of {total}", i + 1));
         }
@@ -225,6 +227,51 @@ pub fn band(row: Rect, scale: f64) -> (usize, usize) {
 /// Whether the frame changed something on the typing row.
 pub fn on_row(f: &Frame, band: (usize, usize)) -> bool {
     f.changed.is_some_and(|r| r.y0 < band.1 && r.y1 > band.0)
+}
+
+/// The typing row while the run goes on: it notes every change elsewhere in the window. Such
+/// a change means the window shows something else now, such as another tab or pane in
+/// front, and its key presses may go there.
+struct Row {
+    band: (usize, usize),
+    stray: std::cell::Cell<Option<Rect>>,
+}
+
+impl Row {
+    fn new(band: (usize, usize)) -> Row {
+        Row {
+            band,
+            stray: std::cell::Cell::new(None),
+        }
+    }
+
+    /// Whether the frame changed the typing row; notes a change elsewhere.
+    fn on(&self, f: &Frame) -> bool {
+        match f.changed {
+            Some(_) if on_row(f, self.band) => true,
+            Some(r) => {
+                self.stray
+                    .set(Some(self.stray.get().map_or(r, |o| o.union(r))));
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Looks at the frames that have arrived by now.
+    fn look(&self, t: &mut impl Target) {
+        let now = t.now();
+        while let Some(f) = t.frame(now) {
+            self.on(&f);
+        }
+    }
+
+    /// Why keys may no longer reach the typing row, if they may not.
+    fn strayed(&self) -> Option<String> {
+        self.stray.get().map(|r| {
+            format!("the window changed outside the typing row ({r:?} px): another tab or pane may be in front")
+        })
+    }
 }
 
 /// The next frame that passes the test, within the time.
@@ -291,9 +338,14 @@ fn front(t: &mut impl Target) -> Result<(), String> {
 /// that a late redraw after a Backspace cannot pass for the answer to the next letter. Stops
 /// when a Backspace could reach another window: when another window of the app came to its
 /// front, or the measured window closed. Says why when it stopped.
-fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) -> Option<String> {
+fn erase(t: &mut impl Target, typed: usize, row: &Row) -> Option<String> {
     for done in 0..typed {
         let left = typed - done;
+        let (n, are) = (letters(left), if left == 1 { "is" } else { "are" });
+        row.look(t);
+        if let Some(why) = row.strayed() {
+            return Some(format!("{why}: {n} {are} left in the measured window"));
+        }
         if !t.exists() {
             return Some(format!(
                 "the measured window closed: {} went with it",
@@ -301,7 +353,6 @@ fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) -> Option<Stri
             ));
         }
         if !t.ours() {
-            let (n, are) = (letters(left), if left == 1 { "is" } else { "are" });
             return Some(format!(
                 "another window of the app came to the front: {n} {are} left in the measured window"
             ));
@@ -314,10 +365,10 @@ fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) -> Option<Stri
         }
         let t0 = t.now();
         t.press(keys::BACKSPACE);
-        next(t, TIMEOUT, |f| f.display >= t0 && on_row(f, band));
+        next(t, TIMEOUT, |f| row.on(f) && f.display >= t0);
         // A row that will not settle has already stopped the run or will stop it; the
         // erasing goes on regardless.
-        let _ = settle(t, |f| on_row(f, band));
+        let _ = settle(t, |f| row.on(f));
     }
     None
 }
@@ -384,9 +435,6 @@ impl Target for Live {
             }
             pump(Duration::from_millis(1));
         }
-    }
-    fn drain(&mut self) {
-        while self.capture.frames.try_recv().is_ok() {}
     }
     fn idle(&mut self, d: Duration) {
         pump(d);
@@ -474,7 +522,7 @@ pub fn find_app(name: &str) -> Result<i32, String> {
         [pid] => Ok(pid),
         [] => Err(format!("no app named {name} with a window on screen")),
         _ => Err(format!(
-            "several apps named {name}: pids {pids:?}; pass --pid"
+            "several apps named {name}: pids {pids:?}; bring the one to measure to the front and pass its --pid"
         )),
     }
 }
