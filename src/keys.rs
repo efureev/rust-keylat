@@ -206,12 +206,16 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_signal_is_caught_and_noted() {
+    fn stop_signals_are_noted_and_only_a_second_ctrl_c_exits() {
         catch_interrupt();
         assert!(!interrupted());
-        // SAFETY: raising a signal whose handler only sets an atomic.
-        unsafe { libc::raise(libc::SIGTERM) };
-        assert!(interrupted());
+        // Closing a terminal can send SIGHUP twice; SIGTERM may come twice too. Neither may
+        // end keylat before it erased its letters: the test process lives on.
+        for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGHUP, libc::SIGTERM] {
+            // SAFETY: raising a signal whose handler only sets an atomic.
+            unsafe { libc::raise(signal) };
+            assert!(interrupted());
+        }
         INTERRUPTED.store(false, Ordering::SeqCst);
     }
 }

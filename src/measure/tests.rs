@@ -38,6 +38,8 @@ struct Fake {
     flicker: bool,
     /// Ctrl-C after this many letters.
     interrupt_after: Option<usize>,
+    /// Something panics after this many letters.
+    panic_after: Option<usize>,
     letters_after_focus_lost: usize,
     /// Backspaces with no letter of keylat's left to erase: they would erase the person's text.
     over_erased: usize,
@@ -67,6 +69,7 @@ impl Fake {
             echo: None,
             flicker: false,
             interrupt_after: None,
+            panic_after: None,
             letters_after_focus_lost: 0,
             over_erased: 0,
             presses: 0,
@@ -195,6 +198,9 @@ impl Target for Fake {
         }
     }
     fn idle(&mut self, d: Duration) {
+        if self.panic_after.take_if(|n| self.letters >= *n).is_some() {
+            panic!("a write to a closed terminal");
+        }
         self.now += d.as_nanos() as u64;
     }
 }
@@ -365,6 +371,18 @@ fn ctrl_c_stops_the_letters_and_erases_what_showed() {
     fake.interrupt_after = Some(25);
     let err = run(&mut fake, &settings(100)).unwrap_err();
     assert_eq!(err, "interrupted");
+    assert_eq!(fake.letters, 25);
+    assert_eq!((fake.typed, fake.over_erased), (0, 0));
+}
+
+#[test]
+fn a_panic_in_the_middle_still_erases_what_showed() {
+    let mut fake = Fake::new(10);
+    fake.panic_after = Some(25);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run(&mut fake, &settings(100))
+    }));
+    assert!(caught.is_err(), "the panic goes on after erasing");
     assert_eq!(fake.letters, 25);
     assert_eq!((fake.typed, fake.over_erased), (0, 0));
 }

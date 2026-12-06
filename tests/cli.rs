@@ -1,5 +1,6 @@
 //! The binary's command line, without a screen: what CI can run.
 
+use std::os::fd::FromRawFd;
 use std::process::{Command, Output};
 
 fn keylat(args: &[&str]) -> Output {
@@ -30,6 +31,25 @@ fn a_wrong_argument_is_named_and_exits_with_2() {
         "{}",
         stderr(&o)
     );
+}
+
+#[test]
+fn an_unwritable_terminal_does_not_crash_it() {
+    // A closed terminal makes writes fail: here stderr is a pipe whose reading end is closed,
+    // so every write fails with EPIPE.
+    let mut fds = [0; 2];
+    // SAFETY: pipe writes two new descriptors into the array.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    // SAFETY: both descriptors are new and owned here; the reading end is closed at once.
+    let write_end = unsafe {
+        libc::close(fds[0]);
+        std::os::fd::OwnedFd::from_raw_fd(fds[1])
+    };
+    let o = Command::new(env!("CARGO_BIN_EXE_keylat"))
+        .stderr(write_end)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2), "a panic exits with 101");
 }
 
 #[test]
