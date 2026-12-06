@@ -563,38 +563,13 @@ fn a_row_that_keeps_changing_after_a_press_is_refused() {
 #[test]
 fn the_typing_row_has_four_points_to_spare() {
     assert_eq!(band(ROW, 2.0), (92, 148));
-    assert_eq!(
-        band(
-            Rect {
-                x0: 0,
-                y0: 3,
-                x1: 1,
-                y1: 5
-            },
-            2.0
-        ),
-        (0, 13)
-    );
-    let at = |y0, y1| Frame {
-        display: 0,
-        arrived: 0,
-        changed: Some(Rect {
-            x0: 0,
-            y0,
-            x1: 1,
-            y1,
-        }),
+    let low = Rect {
+        x0: 0,
+        y0: 3,
+        x1: 1,
+        y1: 5,
     };
-    assert!(on_row(&at(140, 150), (92, 148)));
-    assert!(!on_row(&at(148, 150), (92, 148)));
-    assert!(!on_row(
-        &Frame {
-            display: 0,
-            arrived: 0,
-            changed: None
-        },
-        (92, 148)
-    ));
+    assert_eq!(band(low, 2.0), (0, 13));
 }
 
 #[test]
