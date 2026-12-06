@@ -38,6 +38,8 @@ struct Fake {
     front_for: Option<usize>,
     /// Going inactive, the app dims the whole window, as iTerm2 can.
     dim_inactive: bool,
+    /// The letter typed as the app goes inactive is drawn in the same frame as the title bar.
+    letter_with_deactivation: bool,
     /// Another window of the app becomes its front window after this many presses.
     window_for: Option<usize>,
     /// Presses that went to another window of the app.
@@ -85,6 +87,7 @@ impl Fake {
             presses_after_stray: 0,
             front_for: None,
             dim_inactive: false,
+            letter_with_deactivation: false,
             window_for: None,
             presses_in_other_window: 0,
             gone_for: None,
@@ -193,7 +196,17 @@ impl Fake {
             );
         }
         let shown = self.now + self.latency;
-        self.show(shown, ROW);
+        if self.letter_with_deactivation && self.front_for == Some(self.presses) {
+            let title = Rect {
+                x0: 0,
+                y0: 0,
+                x1: 400,
+                y1: 20,
+            };
+            self.show_runs(shown, vec![title, ROW]);
+        } else {
+            self.show(shown, ROW);
+        }
         if let Some(echo) = self.echo {
             self.show(shown + echo * MS, ROW);
         }
@@ -208,7 +221,7 @@ impl Fake {
     /// on the typing row (hollow, as terminals draw it unfocused); with dimming, the whole
     /// window.
     fn deactivate_when_due(&mut self) {
-        if self.front_for == Some(self.presses) {
+        if self.front_for == Some(self.presses) && !self.letter_with_deactivation {
             let at = self.now + 3 * MS;
             if self.dim_inactive {
                 self.show(
@@ -549,6 +562,17 @@ fn a_window_dimmed_as_its_app_goes_inactive_is_not_erased() {
     let err = run(&mut fake, &settings(100)).unwrap_err();
     assert!(err.contains("changed outside the typing row"), "{err}");
     assert!(fake.typed > 0);
+    assert_eq!(fake.over_erased, 0);
+}
+
+#[test]
+fn a_letter_drawn_with_the_app_going_inactive_is_reported_not_erased() {
+    let mut fake = Fake::new(10);
+    fake.front_for = Some(30);
+    fake.letter_with_deactivation = true;
+    let err = run(&mut fake, &settings(100)).unwrap_err();
+    assert!(err.contains("1 letter of keylat's may be left"), "{err}");
+    assert_eq!(fake.typed, 1, "the one letter stays");
     assert_eq!(fake.over_erased, 0);
 }
 
