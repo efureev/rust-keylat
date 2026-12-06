@@ -34,8 +34,10 @@ struct Fake {
     /// When the change off the row showed, and the keys sent after it.
     strayed_since: Option<u64>,
     presses_after_stray: usize,
-    /// The app leaves the front after this many presses.
+    /// The app leaves the front after this many presses, and redraws its title bar.
     front_for: Option<usize>,
+    /// Going inactive, the app dims the whole window, as iTerm2 can.
+    dim_inactive: bool,
     /// Another window of the app becomes its front window after this many presses.
     window_for: Option<usize>,
     /// Presses that went to another window of the app.
@@ -86,6 +88,7 @@ impl Fake {
             strayed_since: None,
             presses_after_stray: 0,
             front_for: None,
+            dim_inactive: false,
             window_for: None,
             presses_in_other_window: 0,
             gone_for: None,
@@ -120,20 +123,9 @@ impl Fake {
     }
 }
 
-impl Target for Fake {
-    fn now(&mut self) -> u64 {
-        self.now
-    }
-    fn ticks(&self, d: Duration) -> u64 {
-        d.as_nanos() as u64
-    }
-    fn ms(&self, ticks: i64) -> f64 {
-        ticks as f64 / MS as f64
-    }
-    fn scale(&self) -> f64 {
-        2.0
-    }
-    fn press(&mut self, code: u16) {
+impl Fake {
+    /// A key reaching the app.
+    fn key(&mut self, code: u16) {
         if self.strayed_since.is_some_and(|at| self.now > at) {
             self.presses_after_stray += 1;
         }
@@ -213,6 +205,47 @@ impl Target for Fake {
                 self.show(shown + i * 50 * MS, ROW);
             }
         }
+    }
+
+    /// As the app goes inactive, it redraws its title bar; with dimming, the whole window.
+    fn deactivate_when_due(&mut self) {
+        if self.front_for == Some(self.presses) {
+            let whole = Rect {
+                x0: 0,
+                y0: 0,
+                x1: 400,
+                y1: 300,
+            };
+            let title = Rect {
+                x0: 0,
+                y0: 0,
+                x1: 400,
+                y1: 20,
+            };
+            self.show(
+                self.now + 3 * MS,
+                if self.dim_inactive { whole } else { title },
+            );
+        }
+    }
+}
+
+impl Target for Fake {
+    fn now(&mut self) -> u64 {
+        self.now
+    }
+    fn ticks(&self, d: Duration) -> u64 {
+        d.as_nanos() as u64
+    }
+    fn ms(&self, ticks: i64) -> f64 {
+        ticks as f64 / MS as f64
+    }
+    fn scale(&self) -> f64 {
+        2.0
+    }
+    fn press(&mut self, code: u16) {
+        self.key(code);
+        self.deactivate_when_due();
     }
     fn in_front(&mut self) -> bool {
         self.front_for.is_none_or(|n| self.presses < n) && self.ours() && self.visible()
@@ -503,6 +536,18 @@ fn a_closed_window_gets_no_backspace() {
 }
 
 #[test]
+fn a_window_dimmed_as_its_app_goes_inactive_is_not_erased() {
+    // The whole window changes: keylat cannot tell it from another tab, so it stays safe.
+    let mut fake = Fake::new(10);
+    fake.front_for = Some(30);
+    fake.dim_inactive = true;
+    let err = run(&mut fake, &settings(100)).unwrap_err();
+    assert!(err.contains("changed outside the typing row"), "{err}");
+    assert!(fake.typed > 0);
+    assert_eq!(fake.over_erased, 0);
+}
+
+#[test]
 fn ctrl_c_stops_the_letters_and_erases_what_showed() {
     let mut fake = Fake::new(10);
     fake.interrupt_after = Some(25);
@@ -608,7 +653,6 @@ fn the_log_says_how_many_letters_it_erases() {
 
 #[test]
 fn a_change_reaching_past_the_typing_row_is_noted_even_when_it_covers_it() {
-    let row = Row::new((92, 148));
     let at = |y0, y1| Frame {
         display: 0,
         arrived: 0,
@@ -619,14 +663,21 @@ fn a_change_reaching_past_the_typing_row_is_noted_even_when_it_covers_it() {
             y1,
         }),
     };
+    let row = Row::new((92, 148));
     assert!(row.on(&at(100, 140)), "inside the row: an answer");
-    assert!(row.strayed().is_none());
+    assert!(row.strayed(true).is_none());
     assert!(!row.on(&at(0, 300)), "the whole window: not an answer");
-    assert!(row.strayed().is_some());
+    assert!(row.strayed(true).is_some());
+    assert!(
+        row.strayed(false).is_some(),
+        "it touches the row: counts with the app inactive too"
+    );
     let row = Row::new((92, 148));
     assert!(!row.on(&at(140, 150)), "past the row's lower edge");
-    assert!(row.strayed().is_some());
+    assert!(row.strayed(true).is_some());
+    // A title bar redrawn as the app goes inactive: counts only while the app is in front.
     let row = Row::new((92, 148));
     assert!(!row.on(&at(0, 20)), "elsewhere");
-    assert!(row.strayed().is_some());
+    assert!(row.strayed(true).is_some());
+    assert!(row.strayed(false).is_none());
 }
