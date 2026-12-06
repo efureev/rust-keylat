@@ -1,42 +1,12 @@
 //! keylat: keyboard-to-screen latency of a macOS window.
 
-mod bait;
-mod capture;
-mod cli;
-mod clock;
-mod keys;
-mod measure;
-mod output;
-mod stats;
-
-use std::time::{Duration, Instant};
-
-use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSRunLoop};
-
-use crate::cli::{App, Command};
+use keylat::cli::{self, App, Command};
+use keylat::{bait, keys, measure, output, stats};
 
 /// How far the self-test's measured delay may be from the bait's. A frame at 120 Hz is
 /// 8.3 ms; presses at random points of the refresh cycle average the frame steps out, so
 /// the means agree far closer than a frame.
 const TOLERANCE: f64 = 3.0;
-
-/// Runs the main run loop for a while: AppKit state such as the app in front updates
-/// through it.
-pub fn pump(time: Duration) {
-    let deadline = Instant::now() + time;
-    let run_loop = NSRunLoop::currentRunLoop();
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return;
-        }
-        let until = NSDate::dateWithTimeIntervalSinceNow(left.as_secs_f64().min(0.002));
-        // SAFETY: the default mode constant is a valid run loop mode.
-        if !run_loop.runMode_beforeDate(unsafe { NSDefaultRunLoopMode }, &until) {
-            std::thread::sleep(left.min(Duration::from_millis(1)));
-        }
-    }
-}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

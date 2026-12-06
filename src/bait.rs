@@ -23,7 +23,8 @@ const BLOCK: NSSize = NSSize {
     height: 20.0,
 };
 
-struct Ivars {
+/// The bait view's state.
+pub struct Ivars {
     delay: f64,
     count: Cell<usize>,
 }
@@ -34,7 +35,7 @@ define_class!(
     #[thread_kind = MainThreadOnly]
     #[name = "KeylatBaitView"]
     #[ivars = Ivars]
-    struct BaitView;
+    pub struct BaitView;
 
     impl BaitView {
         #[unsafe(method(acceptsFirstResponder))]
@@ -75,13 +76,19 @@ define_class!(
 );
 
 impl BaitView {
-    fn new(mtm: MainThreadMarker, delay: f64) -> Retained<Self> {
+    /// A bait view that shows each key press after `delay` seconds.
+    pub fn new(mtm: MainThreadMarker, delay: f64) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             delay,
             count: Cell::new(0),
         });
         // SAFETY: NSView's designated initializer, on an allocated object whose ivars are set.
         unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] }
+    }
+
+    /// The blocks shown now: one per letter typed and not erased.
+    pub fn blocks(&self) -> usize {
+        self.ivars().count.get()
     }
 
     fn apply(&self, step: isize) {
@@ -172,7 +179,8 @@ pub fn launch(delay_ms: f64) -> Result<Bait, String> {
     Err("the bait did not start".into())
 }
 
-fn make_bundle(dir: &Path) -> std::io::Result<PathBuf> {
+/// Writes the bait's app bundle into `dir`: an Info.plist and a copy of this executable.
+pub fn make_bundle(dir: &Path) -> std::io::Result<PathBuf> {
     let bundle = dir.join("Keylat Bait.app");
     let macos = bundle.join("Contents/MacOS");
     std::fs::create_dir_all(&macos)?;
