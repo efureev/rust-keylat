@@ -41,6 +41,10 @@ struct Fake {
     gone_for: Option<usize>,
     /// When the first key reached the window while it was off screen.
     gone_since: Option<u64>,
+    /// The measured window closes after this many presses.
+    closed_for: Option<usize>,
+    /// Keys sent after the window closed: they reach whatever window the app shows next.
+    presses_after_close: usize,
     /// Each key redraws the row once more, this long after it showed.
     echo: Option<u64>,
     /// Each letter keeps changing the row every 50 ms for 2 s.
@@ -79,6 +83,8 @@ impl Fake {
             presses_in_other_window: 0,
             gone_for: None,
             gone_since: None,
+            closed_for: None,
+            presses_after_close: 0,
             echo: None,
             flicker: false,
             interrupt_after: None,
@@ -122,6 +128,11 @@ impl Target for Fake {
     }
     fn press(&mut self, code: u16) {
         let in_front = self.in_front();
+        if !self.exists() {
+            self.presses_after_close += 1;
+            self.presses += 1;
+            return;
+        }
         if !self.ours() {
             self.presses_in_other_window += 1;
             self.presses += 1;
@@ -192,7 +203,10 @@ impl Target for Fake {
         self.front_for.is_none_or(|n| self.presses < n) && self.ours() && self.visible()
     }
     fn visible(&mut self) -> bool {
-        self.gone_for.is_none_or(|n| self.presses < n)
+        self.gone_for.is_none_or(|n| self.presses < n) && self.exists()
+    }
+    fn exists(&mut self) -> bool {
+        self.closed_for.is_none_or(|n| self.presses < n)
     }
     fn ours(&mut self) -> bool {
         self.window_for.is_none_or(|n| self.presses < n)
@@ -382,6 +396,9 @@ impl Target for LoseAfter {
     fn visible(&mut self) -> bool {
         self.inner.visible()
     }
+    fn exists(&mut self) -> bool {
+        self.inner.exists()
+    }
     fn interrupted(&mut self) -> bool {
         self.inner.interrupted()
     }
@@ -445,6 +462,22 @@ fn a_window_that_left_the_screen_stops_the_letters_and_is_erased() {
     // each, not a second each.
     let erasing = fake.now - fake.gone_since.unwrap();
     assert!(erasing < 1_000 * MS, "erasing took {} ms", erasing / MS);
+}
+
+#[test]
+fn a_closed_window_gets_no_backspace() {
+    let mut fake = Fake::new(10);
+    fake.closed_for = Some(30);
+    let err = run(&mut fake, &settings(100)).unwrap_err();
+    assert!(err.contains("the measured window closed"), "{err}");
+    assert!(
+        err.contains(&format!("{} letters of keylat's went with it", fake.typed)),
+        "{err}"
+    );
+    assert_eq!(
+        fake.presses_after_close, 0,
+        "a key went to the app's next window"
+    );
 }
 
 #[test]

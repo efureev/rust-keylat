@@ -294,5 +294,9 @@ mod tests {
                 .contains("holds 50 letters")
         );
         assert!(parse("selftest --line 50").is_ok());
+        assert!(parse("measure --app A --samples 100001").is_err());
+        assert!(parse("measure --app A --warmup 10001").is_err());
+        assert!(parse("measure --app A --samples 18446744073709551615").is_err());
+        assert!(parse("measure --app A --samples 100000 --warmup 10000").is_ok());
     }
 }
