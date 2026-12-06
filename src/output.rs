@@ -97,6 +97,7 @@ mod tests {
                 latency: vec![10.0, 12.5],
                 arrival: vec![11.0, 13.0],
                 lost: 1,
+                maybe_left: 0,
             },
         }
     }
@@ -105,7 +106,7 @@ mod tests {
     fn json_has_every_sample() {
         assert_eq!(
             json(&report("Ghostty")),
-            r#"{"app":"Ghostty","pid":7,"window":[800,600],"scale":2,"lost":1,"latency_ms":[10.000,12.500],"arrival_ms":[11.000,13.000]}"#
+            r#"{"app":"Ghostty","pid":7,"window":[800,600],"scale":2,"lost":1,"maybe_left":0,"latency_ms":[10.000,12.500],"arrival_ms":[11.000,13.000]}"#
         );
     }
 
@@ -117,6 +118,20 @@ mod tests {
             "{}",
             json(&report("a\"b\\c\u{1}"))
         );
+    }
+
+    #[test]
+    fn a_letter_that_may_be_left_is_noted() {
+        let mut r = report("Ghostty");
+        assert!(!summary(&r).contains("note:"));
+        r.samples.maybe_left = 1;
+        assert!(
+            summary(&r)
+                .ends_with("note: 1 letter of keylat's may be left in the measured window\n"),
+            "{}",
+            summary(&r)
+        );
+        assert!(json(&r).contains(r#""maybe_left":1,"#));
     }
 
     #[test]

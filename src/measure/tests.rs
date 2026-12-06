@@ -577,6 +577,25 @@ fn a_letter_drawn_with_the_app_going_inactive_is_reported_not_erased() {
 }
 
 #[test]
+fn a_letter_that_may_be_left_on_the_last_press_is_reported() {
+    // 1 row letter, 1 Backspace, 10 warm-up and 18 timed letters: press 30 is the last.
+    let mut fake = Fake::new(10);
+    fake.front_for = Some(30);
+    fake.letter_with_deactivation = true;
+    let out = run(
+        &mut fake,
+        &Settings {
+            samples: 18,
+            warmup: 10,
+            line: 40,
+        },
+    )
+    .unwrap();
+    assert_eq!(out.maybe_left, 1);
+    assert_eq!(fake.typed, 1, "the one letter stays");
+}
+
+#[test]
 fn ctrl_c_stops_the_letters_and_erases_what_showed() {
     let mut fake = Fake::new(10);
     fake.interrupt_after = Some(25);
