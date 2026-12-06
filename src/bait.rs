@@ -13,7 +13,7 @@ use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent, NSRectFill,
-    NSView, NSWindow, NSWindowStyleMask,
+    NSRunningApplication, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{
     NSActivityOptions, NSObjectProtocol, NSPoint, NSProcessInfo, NSRect, NSSize, NSString, NSTimer,
@@ -23,7 +23,10 @@ use crate::pump;
 
 /// How much earlier than due the bait's timer fires: more than timers are late, so the
 /// rest of the wait is on the clock.
-const EARLY: Duration = Duration::from_millis(8);
+const EARLY: Duration = Duration::from_millis(20);
+
+/// The letters a line of the bait window holds.
+pub const LINE: usize = 50;
 
 const BLOCK: NSSize = NSSize {
     width: 10.0,
@@ -131,7 +134,10 @@ pub fn run(delay_ms: f64, pid_file: Option<PathBuf>) -> ! {
     let _timers = hold_timers();
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(640.0, 120.0));
+    let rect = NSRect::new(
+        NSPoint::new(0.0, 0.0),
+        NSSize::new(40.0 + LINE as f64 * (BLOCK.width + 2.0), 120.0),
+    );
     let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
     // SAFETY: a plain initializer; the window is kept until the process ends.
     let window = unsafe {
@@ -159,24 +165,30 @@ pub fn run(delay_ms: f64, pid_file: Option<PathBuf>) -> ! {
     std::process::exit(0)
 }
 
-/// A running bait app, killed when dropped.
+/// The bait app's bundle identifier.
+pub const BUNDLE_ID: &str = "dev.keylat.bait";
+
+/// A running bait app; dropping it ends the app and removes its bundle.
 pub struct Bait {
     pub pid: i32,
+    dir: PathBuf,
 }
 
 impl Drop for Bait {
     fn drop(&mut self) {
         // SAFETY: kill has no memory preconditions.
         unsafe { libc::kill(self.pid, libc::SIGTERM) };
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
 /// Starts the bait as an app bundle around this executable, so that Launch Services brings
 /// it to the front like any app.
 pub fn launch(delay_ms: f64) -> Result<Bait, String> {
+    end_leftovers();
     let dir = std::env::temp_dir().join(format!("keylat-bait-{}", std::process::id()));
     let bundle = make_bundle(&dir).map_err(|e| format!("the bait bundle: {e}"))?;
-    let pid_file = dir.join(format!("pid-{delay_ms}"));
+    let pid_file = dir.join("pid");
     let _ = std::fs::remove_file(&pid_file);
     let status = Command::new("/usr/bin/open")
         .arg("-n")
@@ -192,6 +204,7 @@ pub fn launch(delay_ms: f64) -> Result<Bait, String> {
         .status()
         .map_err(|e| e.to_string())?;
     if !status.success() {
+        let _ = std::fs::remove_dir_all(&dir);
         return Err(format!("open {} failed", bundle.display()));
     }
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -200,11 +213,44 @@ pub fn launch(delay_ms: f64) -> Result<Bait, String> {
             .ok()
             .and_then(|s| s.trim().parse().ok())
         {
-            return Ok(Bait { pid });
+            return Ok(Bait { pid, dir });
         }
         pump(Duration::from_millis(50));
     }
+    end_leftovers();
+    let _ = std::fs::remove_dir_all(&dir);
     Err("the bait did not start".into())
+}
+
+/// Ends bait apps that an interrupted self-test left running, and removes the bundles of
+/// self-tests that are gone.
+pub fn end_leftovers() {
+    for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
+        BUNDLE_ID,
+    )) {
+        app.forceTerminate();
+    }
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("keylat-bait-"))
+            .and_then(|p| p.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        if !alive(pid) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 || *libc::__error() == libc::EPERM }
 }
 
 /// Writes the bait's app bundle into `dir`: an Info.plist and a copy of this executable.

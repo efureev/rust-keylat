@@ -7,11 +7,13 @@ describes what it does step by step, what the number includes, and how far it ca
 
 ## One run
 
-1. **The window.** keylat takes the app's largest window that is on screen at the normal window level. The app
-   is given by name, bundle identifier or process id.
+1. **The app.** The app is given by name, bundle identifier or process id. keylat refuses the app it runs in
+   (itself or one of its parent processes, such as the terminal): the letters would land in its own input.
 2. **The front.** keylat brings the app to the front through Launch Services (`open -a`), the way the Dock
    does. Since macOS 14, an app that is not in front can ask for activation but cannot take it.
-3. **The capture.** keylat starts a ScreenCaptureKit stream of that one window:
+3. **The window.** keylat takes the app's front window at the normal window level: the one the app's key
+   presses go to.
+4. **The capture.** keylat starts a ScreenCaptureKit stream of that one window:
    - at its full pixel size, in BGRA;
    - with a minimum frame interval of 1 ms, so the display alone limits the rate;
    - without the mouse pointer or the window shadow.
@@ -19,14 +21,15 @@ describes what it does step by step, what the number includes, and how far it ca
    For every new frame, keylat copies the pixels and compares them with the frame before. It keeps two things:
    the rectangle that changed and the frame's display time (`SCStreamFrameInfoDisplayTime`, in host-time
    ticks).
-4. **The quiet check.** For 1.5 s keylat types nothing and watches. If the window changes anyway (a blinking
+5. **The quiet check.** For 1.5 s keylat types nothing and watches. If the window changes anyway (a blinking
    cursor, a clock, an animation), the run stops: such changes could not be told apart from the letters.
-5. **The typing row.** keylat types one letter and collects what changes during 300 ms. The rows that changed,
-   with 4 points to spare above and below, become the typing row. Then it erases the letter. This first letter
-   must change only the typing row: anything else it changes widens the row.
-6. **The timed letters.** For each letter, keylat:
+6. **The typing row.** keylat types one letter and waits up to 1 s for the first frame shown after the press
+   that changed anything. Then it collects the changes until the window has been still for 100 ms. The rows
+   that changed, with 4 points to spare above and below, become the typing row, and keylat erases the letter.
+   This first letter must change only the typing row: anything else it changes widens the row.
+7. **The timed letters.** For each letter, keylat:
    1. waits a random 10–39 ms, so presses land at random points of the display's refresh cycle;
-   2. checks that the app is still in front, and stops the run otherwise;
+   2. stops the run if you pressed Ctrl-C or another app is in front;
    3. drops the frames that have already arrived;
    4. reads the host clock (`mach_absolute_time`) and posts the key down and up to the app's process
       (`CGEventPostToPid`);
@@ -34,13 +37,19 @@ describes what it does step by step, what the number includes, and how far it ca
       press;
    6. records **latency** = display time − press time and **arrival** = the time the frame reached keylat −
       press time;
-   7. lets the window settle for 40 ms.
+   7. waits until the typing row has been still for 100 ms, so that a later redraw of this letter (a second
+      frame, a suggestion, the cursor) cannot pass for the answer to the next one. If the row keeps changing
+      for more than 1 s, the run stops.
 
-   A press with no such frame within 1 s is **lost**. Three lost presses in a row stop the run.
-7. **Warm-up.** The first `--warmup` letters (10 by default) are typed and timed but not recorded. The first
+   A press with no such frame within 1 s is **lost**; only timed presses are counted. Three lost presses in a
+   row stop the run.
+8. **Warm-up.** The first `--warmup` letters (10 by default) are typed and timed but not recorded. The first
    presses after a pause wake caches and clocks, both in the app and in macOS.
-8. **Erasing.** After `--line` letters (40 by default), and at the end of the run, keylat erases the letters
-   with Backspace. It waits for each erase to show before the next one.
+9. **Erasing.** After `--line` letters (40 by default), and whenever the run ends, keylat erases the letters
+   with Backspace, waiting up to 1 s for each to change the row. It erases only letters that showed, so it
+   never takes away more than it typed; a lost letter that shows later stays. Erasing also happens when the
+   run stops early: after Ctrl-C, when another app came to the front, or on an error. The keys go to the
+   measured app's process, not to the app in front.
 
 The summary gives min, median (p50), mean, p90, p99, max and the standard deviation. Percentiles are nearest
 rank: p90 is the smallest sample with at least 90% of the samples at or below it. The standard deviation is
@@ -72,7 +81,7 @@ given Mac and keyboard. That amount is the same for every app, so differences be
   the window changes, about once per press. To keep its load away from the measured app, measure in a window
   of moderate size.
 - **The display time.** keylat trusts the display time ScreenCaptureKit gives each frame. The self-test checks
-  this.
+  that differences in it are right, not where it lies in absolute terms.
 
 ## The self-test
 
@@ -80,14 +89,19 @@ given Mac and keyboard. That amount is the same for every app, so differences be
 key press, through ordinary AppKit drawing. It runs twice:
 
 1. the block is drawn at once;
-2. the block is drawn `--delay` ms later (50 by default). A timer wakes the bait 8 ms early and the rest is waited
-   out on the clock, because timers fire up to a few milliseconds late.
+2. the block is drawn `--delay` ms later (50 by default). A timer wakes the bait 20 ms early and the rest is
+   waited out on the clock, because timers fire up to several milliseconds late.
 
 keylat measures both. The difference between the two means must equal the delay within 3 ms. If keylat
-mistimed the presses or the frames, or picked the wrong frames, the difference would be off.
+mistimed the presses or the frames, the difference would be off.
 
-The self-test checks *differences*, which is what comparing apps needs. A constant offset common to every
-measurement, for example if the display time marked compositing rather than scan-out, would not show in it.
+The self-test checks *differences*, which is what comparing apps needs. It cannot see:
+
+- a constant offset common to every measurement: for example, if the display time marked compositing rather
+  than scan-out, or if the time a frame reached keylat were used instead of its display time;
+- mistakes in picking frames that affect both runs alike: the bait draws exactly one frame per press, so late
+  redraws (step 7.7) never happen in it. The tests of the algorithm cover these cases with a scripted window.
+
 The table above lists what is outside the number.
 
 ## Why not Typometer

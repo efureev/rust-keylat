@@ -13,8 +13,8 @@ use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
     CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
-    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress,
+    CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
+    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSString};
 use objc2_screen_capture_kit::{
@@ -24,6 +24,9 @@ use objc2_screen_capture_kit::{
 };
 
 use crate::clock;
+
+/// The pixel format keylat asks for and reads: 8-bit blue, green, red, alpha.
+const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 
 /// A rectangle of changed pixels, `x0..x1` by `y0..y1`, in frame pixels from the top left.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,8 +77,10 @@ define_class!(
     #[ivars = Ivars]
     struct FrameSink;
 
+    // SAFETY: NSObject already conforms; FrameSink changes nothing of it.
     unsafe impl NSObjectProtocol for FrameSink {}
 
+    // SAFETY: the method below has the protocol's selector and argument types.
     unsafe impl SCStreamOutput for FrameSink {
         #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
         fn did_output(
@@ -116,6 +121,9 @@ impl FrameSink {
         let Some(image) = (unsafe { buffer.image_buffer() }) else {
             return;
         };
+        if CVPixelBufferGetPixelFormatType(&image) != BGRA {
+            return;
+        }
         let flags = CVPixelBufferLockFlags::ReadOnly;
         // SAFETY: a pixel buffer from ScreenCaptureKit; locked read-only around the reads below.
         if unsafe { CVPixelBufferLockBaseAddress(&image, flags) } != 0 {
@@ -143,7 +151,11 @@ impl FrameSink {
         if base.is_null() {
             return;
         }
-        let mut sink = self.ivars().sink.lock().unwrap();
+        let mut sink = self
+            .ivars()
+            .sink
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let changed = if sink.width == width && sink.prev.len() == pixels.len() {
             diff(&sink.prev, &pixels, width)
         } else {
@@ -215,6 +227,7 @@ pub fn windows() -> Result<Vec<Retained<SCWindow>>, String> {
         move |content: *mut SCShareableContent, error: *mut NSError| {
             // SAFETY: ScreenCaptureKit passes a valid object or null for each.
             let content = unsafe { Retained::retain(content) };
+            // SAFETY: as above.
             let error = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
             let _ = tx.send(Content(content, error));
         },
@@ -241,8 +254,9 @@ pub fn windows() -> Result<Vec<Retained<SCWindow>>, String> {
 /// A running capture of one window.
 pub struct Capture {
     stream: Retained<SCStream>,
-    _sink: Retained<FrameSink>,
-    _queue: DispatchRetained<DispatchQueue>,
+    /// Kept for as long as the stream may call it; None only once leaked on purpose.
+    sink: Option<Retained<FrameSink>>,
+    queue: Option<DispatchRetained<DispatchQueue>>,
     pub frames: Receiver<Frame>,
     /// Pixels per point.
     pub scale: f64,
@@ -265,7 +279,7 @@ impl Capture {
             config.setHeight(size.1);
             // Faster than any display, so the frame rate is the display's own.
             config.setMinimumFrameInterval(CMTime::new(1, 1000));
-            config.setPixelFormat(u32::from_be_bytes(*b"BGRA"));
+            config.setPixelFormat(BGRA);
             config.setShowsCursor(false);
             config.setIgnoreShadowsSingleWindow(true);
             config.setQueueDepth(5);
@@ -292,12 +306,14 @@ impl Capture {
                 .map_err(|e| e.localizedDescription().to_string())?;
             stream
         };
+        // SAFETY: the stream is valid; completion keeps the block alive until it is called or
+        // the wait ends.
         completion(|block| unsafe { stream.startCaptureWithCompletionHandler(Some(block)) })
             .map_err(|e| format!("the capture did not start: {e}"))?;
         Ok(Capture {
             stream,
-            _sink: sink,
-            _queue: queue,
+            sink: Some(sink),
+            queue: Some(queue),
             frames,
             scale,
         })
@@ -306,9 +322,16 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        let _ = completion(|block| unsafe {
+        // SAFETY: the stream is valid; completion keeps the block alive until it is called or
+        // the wait ends.
+        let stopped = completion(|block| unsafe {
             self.stream.stopCaptureWithCompletionHandler(Some(block))
         });
+        if stopped.is_err() {
+            // The stream may still call the sink on its queue: keep both alive for good.
+            std::mem::forget(self.sink.take());
+            std::mem::forget(self.queue.take());
+        }
     }
 }
 

@@ -14,7 +14,8 @@ comparable.
 - **Same window.** Use the same window size in cells (for example 120×40), the same font and font size, and the
   same color theme.
 - **`cat` in the window.** The tty echoes the letters, so the shell, its prompt and its plugins stay out of the
-  result, and every terminal does the same work. Any letter keylat types is erased again.
+  result, and every terminal does the same work. Every letter that showed is erased again, also when the run
+  stops early.
 - **Cursor blinking off.** A blinking cursor changes the window by itself, and keylat refuses such a window.
 - **Self-test first.** Run `keylat selftest` once on that Mac before the comparison.
 
@@ -39,7 +40,7 @@ against the terminal's own documentation.
 # in the terminal to measure
 cat
 
-# in another terminal, with the permissions (see the README)
+# in another terminal app, with the permissions (see the README)
 keylat measure --app Alacritty --samples 300 --json > alacritty-1.json
 ```
 

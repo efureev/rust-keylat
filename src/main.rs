@@ -20,7 +20,7 @@ fn main() {
     };
     if let Err(e) = run(command) {
         eprintln!("keylat: {e}");
-        std::process::exit(1);
+        std::process::exit(if keys::interrupted() { 130 } else { 1 });
     }
 }
 
@@ -57,6 +57,7 @@ fn run(command: Command) -> Result<(), String> {
         }
         Command::Selftest { delay, settings } => {
             ready()?;
+            keys::catch_interrupt();
             let mut means = Vec::new();
             for d in [0.0, delay] {
                 log(&format!("bait with {d} ms delay"));

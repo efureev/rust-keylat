@@ -16,8 +16,8 @@ block carries a `SAFETY:` comment.
 | `cli.rs` | Parses the command line into a `Command`; the usage text |
 | `measure.rs` | The algorithm of a run (`time_presses`) over a `Target`; the live target; finding the app and its window |
 | `capture.rs` | The ScreenCaptureKit stream of one window; the frame diff |
-| `keys.rs` | Posting key presses; the app in front; the two permissions |
-| `bait.rs` | The bait window and its app bundle for the self-test |
+| `keys.rs` | Posting key presses; the app in front and its front window; keylat's own processes; Ctrl-C; the two permissions |
+| `bait.rs` | The bait window, its app bundle for the self-test, and cleaning up after interrupted self-tests |
 | `clock.rs` | Host time in mach ticks, and conversion to milliseconds |
 | `stats.rs` | The summary: percentiles, mean, standard deviation |
 | `output.rs` | The printed summary and the JSON |
@@ -34,17 +34,20 @@ block carries a `SAFETY:` comment.
 ## The Target seam
 
 `time_presses` sees the window only through the `Target` trait: the clock, pressing a key, whether the app is in
-front, the next frame, and waiting. The live target (`Live`) maps these to `mach_absolute_time`,
+front, whether Ctrl-C was pressed, the next frame, and waiting. The live target (`Live`) maps these to `mach_absolute_time`,
 `CGEventPostToPid`, `NSWorkspace` and the capture's channel. The tests use a scripted window with virtual
-time. In it, a letter shows after a set delay, and the window can blink, lose presses, send stray frames or lose
-the front. The whole algorithm is therefore tested without a screen, permissions or waiting.
+time. In it, a letter shows after a set delay, and the window can blink, lose presses, redraw the row late or
+without end, send stray frames, lose the front or get Ctrl-C. It also counts Backspaces with nothing of keylat's
+left to erase: each would erase the person's own text. The whole algorithm is therefore tested without a screen, permissions or waiting.
 
 ## The bait
 
 `keylat bait` is a hidden command: the bait window of the self-test. `selftest` does not start it as a child
 process. Since macOS 14, only Launch Services brings a new app to the front. So `selftest` writes a small app
 bundle around a copy of the keylat binary into the temporary directory and starts it with `open -n`. The bait
-writes its pid to a file named on its command line, and `selftest` ends it with SIGTERM when its run is over.
+writes its pid to a file named on its command line, and `selftest` ends it with SIGTERM when its run is over and
+removes the bundle. Before each start, `selftest` ends bait apps left by an interrupted self-test and removes the
+bundles of self-tests that are gone.
 
 ## Tests
 
@@ -54,6 +57,7 @@ writes its pid to a file named on its command line, and `selftest` ends it with 
 | The bait view, off screen on the main thread: a block per press, after the delay and not before, Backspace; the bundle | `cargo test --test bait` | any Mac, CI |
 | The binary: usage, exit codes, `check`, `measure` without the permissions or the app | `cargo test --test cli` | any Mac, CI |
 | Documents: both languages, links | `cargo test --test docs` | any Mac, CI |
+| Every `unsafe` has a `SAFETY:` comment | `cargo test --test safety` | any Mac, CI |
 | The whole chain on a real screen | `keylat selftest` | a Mac with the permissions, by hand |
 
 CI runs formatting, clippy with warnings as errors, the tests and a release build on macOS

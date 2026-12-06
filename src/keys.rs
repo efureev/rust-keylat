@@ -1,12 +1,17 @@
 //! Key presses for the measured app, and which app is in front.
 
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess,
+    CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer,
+    kCGWindowNumber, kCGWindowOwnerPID,
 };
+use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 
 use crate::pump;
 
@@ -43,11 +48,14 @@ pub fn bring_front(pid: i32) -> Result<(), String> {
         .ok_or_else(|| format!("no app with pid {pid}"))?;
     match app.bundleURL().and_then(|u| u.path()) {
         Some(path) => {
-            Command::new("/usr/bin/open")
+            let status = Command::new("/usr/bin/open")
                 .arg("-a")
                 .arg(path.to_string())
                 .status()
                 .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!("open -a {path} failed"));
+            }
         }
         None => {
             app.activateWithOptions(NSApplicationActivationOptions::empty());
@@ -82,5 +90,104 @@ pub fn request_access() {
     }
     if !keys {
         objc2_core_graphics::CGRequestPostEventAccess();
+    }
+}
+
+/// The app's front window at the normal level: the one its key presses go to while it is
+/// in front. Window lists are ordered front to back.
+pub fn front_window(pid: i32) -> Option<u32> {
+    let list = CGWindowListCopyWindowInfo(
+        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
+        kCGNullWindowID,
+    )?;
+    // SAFETY: CFArray and NSArray are toll-free bridged; the window list holds one
+    // CFDictionary (bridged to NSDictionary) per window.
+    let list: &NSArray<NSDictionary<NSString, AnyObject>> =
+        unsafe { &*(std::ptr::from_ref(&*list).cast()) };
+    // SAFETY: the keys are Core Graphics constants; CFString is bridged to NSString.
+    let key = |k: &objc2_core_foundation::CFString| -> &NSString {
+        // SAFETY: CFString and NSString are toll-free bridged.
+        unsafe { &*(std::ptr::from_ref(k).cast()) }
+    };
+    // SAFETY: reading Core Graphics' constant keys.
+    let (owner, layer, number) = unsafe {
+        (
+            key(kCGWindowOwnerPID),
+            key(kCGWindowLayer),
+            key(kCGWindowNumber),
+        )
+    };
+    let int = |w: &NSDictionary<NSString, AnyObject>, k: &NSString| {
+        w.objectForKey(k)?
+            .downcast::<NSNumber>()
+            .ok()
+            .map(|n| n.longLongValue())
+    };
+    list.iter()
+        .find(|w| int(w, owner) == Some(i64::from(pid)) && int(w, layer) == Some(0))
+        .and_then(|w| int(&w, number))
+        .map(|n| n as u32)
+}
+
+/// Whether the process is keylat itself or one of its ancestors: the terminal keylat runs
+/// in. Key presses for it would land in keylat's own input.
+pub fn is_own(pid: i32) -> bool {
+    let mut p = std::process::id() as i32;
+    for _ in 0..64 {
+        if p == pid {
+            return true;
+        }
+        if p <= 1 {
+            return false;
+        }
+        p = parent(p).unwrap_or(1);
+    }
+    false
+}
+
+fn parent(pid: i32) -> Option<i32> {
+    // SAFETY: proc_bsdinfo is plain data, valid when zeroed.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    // SAFETY: the buffer is a live proc_bsdinfo of the size passed.
+    let n =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (n == size).then_some(info.pbi_ppid as i32)
+}
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// Makes Ctrl-C ask the run to stop, so that it erases what it typed; a second Ctrl-C
+/// exits at once.
+pub fn catch_interrupt() {
+    extern "C" fn on_interrupt(_: libc::c_int) {
+        if INTERRUPTED.swap(true, Ordering::SeqCst) {
+            // SAFETY: _exit is async-signal-safe.
+            unsafe { libc::_exit(130) };
+        }
+    }
+    // SAFETY: the handler only touches an atomic and calls _exit, both async-signal-safe.
+    unsafe {
+        libc::signal(
+            libc::SIGINT,
+            on_interrupt as *const () as libc::sighandler_t,
+        )
+    };
+}
+
+/// Whether Ctrl-C was pressed.
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keylat_and_its_parents_are_its_own() {
+        assert!(is_own(std::process::id() as i32));
+        assert!(is_own(parent(std::process::id() as i32).unwrap()));
+        assert!(!is_own(i32::MAX));
     }
 }

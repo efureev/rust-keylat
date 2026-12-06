@@ -29,7 +29,7 @@ pub struct Samples {
     pub latency: Vec<f64>,
     /// Key press to the frame reaching keylat, ms: latency plus the capture's own delay.
     pub arrival: Vec<f64>,
-    /// Presses with no change on the typing row within a second.
+    /// Timed presses (not warm-up ones) with no change on the typing row within a second.
     pub lost: usize,
 }
 
@@ -53,6 +53,8 @@ pub trait Target {
     fn press(&mut self, code: u16);
     /// Whether the measured app is still in front.
     fn in_front(&mut self) -> bool;
+    /// Whether the person asked keylat to stop (Ctrl-C).
+    fn interrupted(&mut self) -> bool;
     /// The next frame, or None once host time reaches the deadline.
     fn frame(&mut self, deadline: u64) -> Option<Frame>;
     /// Drops the frames that have already arrived.
@@ -61,12 +63,21 @@ pub trait Target {
     fn idle(&mut self, d: Duration);
 }
 
+/// How long the window must stay still before the first letter.
 pub const QUIET: Duration = Duration::from_millis(1500);
+/// How long a press may take to show.
 pub const TIMEOUT: Duration = Duration::from_secs(1);
-const SETTLE: Duration = Duration::from_millis(40);
-const ROW: Duration = Duration::from_millis(300);
+/// After a press shows, the typing row must stay still this long before the next press:
+/// later redraws of one press (a second frame, a suggestion, the cursor) must not pass for
+/// the answer to the next.
+pub const STILL: Duration = Duration::from_millis(100);
+/// How long the typing row may keep changing after a press.
+pub const SETTLE_MAX: Duration = Duration::from_secs(1);
+/// The most letters on a line.
+pub const MAX_LINE: usize = 200;
 
-/// Times the presses: the quiet check, the typing row, then the timed letters.
+/// Times the presses: the quiet check, the typing row, then the timed letters. Every letter
+/// that showed is erased again, also when the run stops early.
 pub fn time_presses(
     t: &mut impl Target,
     s: &Settings,
@@ -84,36 +95,60 @@ pub fn time_presses(
 
     log("finding the typing row");
     front(t)?;
+    let t0 = t.now();
     t.press(keys::LETTER);
-    let first = next(t, TIMEOUT, |f| f.changed.is_some())
-        .ok_or("the window did not change after a key press: is a shell or cat running in it?")?;
+    let Some(first) = next(t, TIMEOUT, |f| f.display >= t0 && f.changed.is_some()) else {
+        return Err(
+            "the window did not change after a key press: is a shell or cat running in it?".into(),
+        );
+    };
+    // Everything the first letter changed, until the window is still again.
+    let settled = settle(t, |f| f.changed.is_some());
     let mut row = first.changed.unwrap();
-    if let Some(r) = changes(t, ROW) {
+    if let Some(r) = settled.as_ref().ok().copied().flatten() {
         row = row.union(r);
     }
-    t.press(keys::BACKSPACE);
-    changes(t, ROW);
     let band = band(row, t.scale());
+    erase(t, 1, band);
+    settled?;
     log(&format!("typing row: pixels {}..{}", band.0, band.1));
 
+    let mut typed = 0;
+    let result = timed(t, s, band, &mut typed, log);
+    erase(t, typed, band);
+    result
+}
+
+/// The timed letters. `typed` counts the letters on the row now: only letters that showed,
+/// so that erasing never takes away more than keylat typed.
+fn timed(
+    t: &mut impl Target,
+    s: &Settings,
+    band: (usize, usize),
+    typed: &mut usize,
+    log: &mut dyn FnMut(&str),
+) -> Result<Samples, String> {
     let mut out = Samples::default();
-    let (mut in_a_row, mut typed) = (0, 0);
+    let mut in_a_row = 0;
     let mut random = Xorshift(t.now() | 1);
     let total = s.warmup + s.samples;
     for i in 0..total {
-        if typed == s.line {
-            erase(t, typed, band)?;
-            typed = 0;
+        if *typed >= s.line {
+            erase(t, *typed, band);
+            *typed = 0;
         }
         // Presses land at random points of the display's refresh cycle.
         t.idle(Duration::from_millis(10 + random.next() % 30));
+        if t.interrupted() {
+            return Err("interrupted".into());
+        }
         front(t)?;
         t.drain();
         let t0 = t.now();
         t.press(keys::LETTER);
-        typed += 1;
         match next(t, TIMEOUT, |f| f.display >= t0 && on_row(f, band)) {
             Some(f) => {
+                *typed += 1;
                 in_a_row = 0;
                 if i >= s.warmup {
                     out.latency.push(t.ms(f.display as i64 - t0 as i64));
@@ -121,20 +156,20 @@ pub fn time_presses(
                 }
             }
             None => {
-                out.lost += 1;
+                if i >= s.warmup {
+                    out.lost += 1;
+                }
                 in_a_row += 1;
                 if in_a_row == 3 {
-                    erase(t, typed, band)?;
                     return Err("three presses in a row changed nothing on the typing row".into());
                 }
             }
         }
-        changes(t, SETTLE);
+        settle(t, |f| on_row(f, band))?;
         if (i + 1) % 50 == 0 {
             log(&format!("{} of {total}", i + 1));
         }
     }
-    erase(t, typed, band)?;
     Ok(out)
 }
 
@@ -173,8 +208,35 @@ fn changes(t: &mut impl Target, time: Duration) -> Option<Rect> {
     out
 }
 
-/// Stops the run when another app came to the front. The keys go to the measured app's
-/// pid only, but a person at the Mac means the run is no longer undisturbed.
+/// Waits until no frame passes the test for [`STILL`]; everything those frames changed.
+/// Fails when they keep coming for longer than [`SETTLE_MAX`].
+fn settle(t: &mut impl Target, test: impl Fn(&Frame) -> bool) -> Result<Option<Rect>, String> {
+    let start = t.now();
+    let mut last = start;
+    let mut out: Option<Rect> = None;
+    loop {
+        let deadline = last + t.ticks(STILL);
+        match t.frame(deadline) {
+            None => return Ok(out),
+            Some(f) if test(&f) => {
+                if let Some(r) = f.changed {
+                    out = Some(out.map_or(r, |o| o.union(r)));
+                }
+                last = t.now();
+                if last - start > t.ticks(SETTLE_MAX) {
+                    return Err(format!(
+                        "the typing row kept changing for {} ms after a press: turn off anything animated",
+                        SETTLE_MAX.as_millis()
+                    ));
+                }
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+/// Stops the run when another app came to the front: a person at the Mac means the run is
+/// no longer undisturbed. Erasing goes on: the keys go to the measured app's pid only.
 fn front(t: &mut impl Target) -> Result<(), String> {
     if t.in_front() {
         Ok(())
@@ -183,15 +245,15 @@ fn front(t: &mut impl Target) -> Result<(), String> {
     }
 }
 
-fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) -> Result<(), String> {
+/// Erases `typed` letters, each time waiting for the row to change.
+fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) {
     for _ in 0..typed {
-        front(t)?;
+        let t0 = t.now();
         t.press(keys::BACKSPACE);
-        next(t, TIMEOUT, |f| on_row(f, band));
+        next(t, TIMEOUT, |f| f.display >= t0 && on_row(f, band));
         changes(t, Duration::from_millis(5));
     }
-    changes(t, SETTLE);
-    Ok(())
+    changes(t, Duration::from_millis(40));
 }
 
 struct Xorshift(u64);
@@ -232,6 +294,9 @@ impl Target for Live {
     fn in_front(&mut self) -> bool {
         keys::frontmost() == Some(self.pid)
     }
+    fn interrupted(&mut self) -> bool {
+        keys::interrupted()
+    }
     fn frame(&mut self, deadline: u64) -> Option<Frame> {
         loop {
             if let Ok(f) = self.capture.frames.try_recv() {
@@ -251,10 +316,15 @@ impl Target for Live {
     }
 }
 
-/// Measures the app's largest window.
+/// Measures the app's front window: the one its key presses go to.
 pub fn run(pid: i32, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<Report, String> {
-    let (window, app) = find_window(pid)?;
+    if keys::is_own(pid) {
+        return Err(format!(
+            "pid {pid} is the app keylat runs in: its letters would land in keylat's own input; run keylat from another app"
+        ));
+    }
     keys::bring_front(pid)?;
+    let (window, app) = find_window(pid)?;
     let capture = Capture::start(&window)?;
     // SAFETY: a plain getter on a valid object.
     let frame = unsafe { window.frame() };
@@ -270,28 +340,22 @@ pub fn run(pid: i32, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<R
     })
 }
 
-/// The app's largest on-screen window at the normal level.
+/// The app's front window, as ScreenCaptureKit knows it, and the app's name.
 pub fn find_window(pid: i32) -> Result<(Retained<SCWindow>, String), String> {
     for attempt in 0.. {
-        let mut best: Option<(f64, Retained<SCWindow>, String)> = None;
-        for w in windows()? {
-            // SAFETY: plain getters on valid ScreenCaptureKit objects.
-            let (owner, layer, frame) =
-                unsafe { (w.owningApplication(), w.windowLayer(), w.frame()) };
-            let Some(owner) = owner else { continue };
-            // SAFETY: as above.
-            if unsafe { owner.processID() } != pid || layer != 0 {
-                continue;
-            }
-            let area = frame.size.width * frame.size.height;
-            if best.as_ref().is_none_or(|b| area > b.0) {
+        if let Some(id) = keys::front_window(pid) {
+            for w in windows()? {
+                // SAFETY: plain getters on valid ScreenCaptureKit objects.
+                if unsafe { w.windowID() } != id {
+                    continue;
+                }
                 // SAFETY: as above.
-                let name = unsafe { owner.applicationName() }.to_string();
-                best = Some((area, w, name));
+                let name = unsafe { w.owningApplication() }
+                    // SAFETY: as above.
+                    .map(|o| unsafe { o.applicationName() }.to_string())
+                    .unwrap_or_default();
+                return Ok((w, name));
             }
-        }
-        if let Some((_, w, name)) = best {
-            return Ok((w, name));
         }
         if attempt == 25 {
             break;

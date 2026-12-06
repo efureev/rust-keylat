@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use crate::measure::Settings;
+use crate::bait::LINE as BAIT_LINE;
+use crate::measure::{MAX_LINE, Settings};
 
 pub const USAGE: &str = "\
 keylat: time from a key press to the letter on screen, for any macOS window
@@ -55,6 +56,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
     let command = match command.as_str() {
         "measure" => {
             let app = match (flags.value("--app"), flags.number::<i32>("--pid")?) {
+                (Some(name), None) if name.is_empty() => return Err("--app needs a name".into()),
                 (Some(name), None) => App::Name(name),
                 (None, Some(pid)) => App::Pid(pid),
                 (Some(_), Some(_)) => return Err("--app and --pid together".into()),
@@ -72,10 +74,13 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             if !(delay > 0.0 && delay < 500.0) {
                 return Err(format!("--delay: between 0 and 500 ms, not {delay}"));
             }
-            Command::Selftest {
-                delay,
-                settings: settings(&mut flags, 100)?,
+            let settings = settings(&mut flags, 100)?;
+            if settings.line > BAIT_LINE {
+                return Err(format!(
+                    "--line: the bait window holds {BAIT_LINE} letters a line"
+                ));
             }
+            Command::Selftest { delay, settings }
         }
         "check" => Command::Check {
             request: flags.switch("--request"),
@@ -99,6 +104,9 @@ fn settings(flags: &mut Flags, samples: usize) -> Result<Settings, String> {
     if s.samples == 0 || s.line == 0 {
         return Err("--samples and --line: at least 1".into());
     }
+    if s.line > MAX_LINE {
+        return Err(format!("--line: at most {MAX_LINE}"));
+    }
     Ok(s)
 }
 
@@ -120,10 +128,12 @@ impl Flags {
 
     fn value(&mut self, name: &str) -> Option<String> {
         let i = self.take(name)?;
-        self.args
+        // A flag after a flag is not its value: `--app --json` is an --app with no name.
+        let next = self
+            .args
             .get_mut(i + 1)
-            .and_then(Option::take)
-            .or(Some(String::new()))
+            .filter(|a| a.as_deref().is_some_and(|a| !a.starts_with("--")));
+        Some(next.and_then(Option::take).unwrap_or_default())
     }
 
     fn number<T: std::str::FromStr>(&mut self, name: &str) -> Result<Option<T>, String> {
