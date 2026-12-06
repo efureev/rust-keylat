@@ -27,9 +27,14 @@ struct Fake {
     /// The window changes every 500 ms on its own.
     blink: bool,
     next_blink: u64,
-    /// Every letter press after the first also brings a late frame from before the press
-    /// and a change elsewhere in the window.
-    noise: bool,
+    /// Every letter press after the first also brings a late frame from before the press.
+    stale: bool,
+    /// This letter also changes the window off the typing row, as when another tab comes to
+    /// the front.
+    stray_at: Option<usize>,
+    /// When the change off the row showed, and the keys sent after it.
+    strayed_since: Option<u64>,
+    presses_after_stray: usize,
     /// The app leaves the front after this many presses.
     front_for: Option<usize>,
     /// Another window of the app becomes its front window after this many presses.
@@ -77,7 +82,10 @@ impl Fake {
             lose_every: None,
             blink: false,
             next_blink: 500 * MS,
-            noise: false,
+            stale: false,
+            stray_at: None,
+            strayed_since: None,
+            presses_after_stray: 0,
             front_for: None,
             window_for: None,
             presses_in_other_window: 0,
@@ -127,6 +135,9 @@ impl Target for Fake {
         2.0
     }
     fn press(&mut self, code: u16) {
+        if self.strayed_since.is_some_and(|at| self.now > at) {
+            self.presses_after_stray += 1;
+        }
         let in_front = self.in_front();
         if !self.exists() {
             self.presses_after_close += 1;
@@ -175,11 +186,15 @@ impl Target for Fake {
         self.typed += 1;
         self.most_typed = self.most_typed.max(self.typed);
         // The first letter finds the typing row and must change only that row.
-        if self.noise && self.letters > 1 {
-            // A frame shown before the press that arrives after it, and a change off the row.
+        if self.stale && self.letters > 1 {
+            // A frame shown before the press that arrives after it.
             self.show(self.now - MS / 2, ROW);
+        }
+        if self.stray_at == Some(self.letters) {
+            let at = self.now + MS;
+            self.strayed_since = Some(at);
             self.show(
-                self.now + MS,
+                at,
                 Rect {
                     x0: 0,
                     y0: 0,
@@ -239,11 +254,6 @@ impl Target for Fake {
                 self.now = self.now.max(deadline);
                 None
             }
-        }
-    }
-    fn drain(&mut self) {
-        while self.frames.front().is_some_and(|f| f.arrived <= self.now) {
-            self.frames.pop_front();
         }
     }
     fn idle(&mut self, d: Duration) {
@@ -310,11 +320,26 @@ fn every_letter_is_erased_and_a_line_never_grows_past_its_length() {
 }
 
 #[test]
-fn frames_from_before_the_press_and_changes_off_the_row_are_not_the_answer() {
+fn frames_from_before_the_press_are_not_the_answer() {
     let mut fake = Fake::new(17);
-    fake.noise = true;
+    fake.stale = true;
     let out = run(&mut fake, &settings(50)).unwrap();
     assert!(out.latency.iter().all(|&x| x == 17.0), "{:?}", out.latency);
+}
+
+#[test]
+fn a_change_off_the_typing_row_stops_typing_and_erasing() {
+    // Another tab or pane of the same window in front: the window id stays, the picture
+    // changes elsewhere, and the keys would go to that tab.
+    let mut fake = Fake::new(10);
+    fake.stray_at = Some(20);
+    let err = run(&mut fake, &settings(100)).unwrap_err();
+    assert!(err.contains("changed outside the typing row"), "{err}");
+    assert_eq!(fake.presses_after_stray, 0, "a key went to the other tab");
+    assert!(
+        err.contains(&format!("{} are left", letters(fake.typed as usize))),
+        "{err}"
+    );
 }
 
 #[test]
@@ -404,9 +429,6 @@ impl Target for LoseAfter {
     }
     fn frame(&mut self, deadline: u64) -> Option<Frame> {
         self.inner.frame(deadline)
-    }
-    fn drain(&mut self) {
-        self.inner.drain();
     }
     fn idle(&mut self, d: Duration) {
         self.inner.idle(d);
