@@ -34,6 +34,10 @@ cargo install --git https://github.com/efureev/rust-keylat
 
 Or build from a clone: `cargo build --release`. The binary is `target/release/keylat`.
 
+Or take the binary for Apple Silicon from [Releases](https://github.com/efureev/rust-keylat/releases): unpack it
+and put `keylat` on your PATH. It is signed ad hoc, not notarized, so if you downloaded it with a browser,
+remove the quarantine first: `xattr -d com.apple.quarantine keylat`. Check it with the `.sha256` file next to it.
+
 ## Permissions
 
 macOS allows two things only with your consent. It grants them to the app the command runs in (Terminal,

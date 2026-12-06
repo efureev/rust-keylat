@@ -34,6 +34,11 @@ cargo install --git https://github.com/efureev/rust-keylat
 
 Или соберите из копии репозитория: `cargo build --release`. Программа появится в `target/release/keylat`.
 
+Или возьмите готовую программу для Apple Silicon в [Releases](https://github.com/efureev/rust-keylat/releases):
+распакуйте и положите `keylat` в PATH. Она подписана ad hoc, без нотаризации, поэтому если вы скачали её
+браузером, сначала снимите карантин: `xattr -d com.apple.quarantine keylat`. Сверьте её с файлом `.sha256`
+рядом.
+
 ## Разрешения
 
 Две вещи macOS позволяет только с вашего согласия. Она выдаёт их приложению, в котором запущена команда
