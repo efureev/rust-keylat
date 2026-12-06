@@ -71,7 +71,8 @@ presses go to the measured app's process only, never to the app in front. If ano
 or you press Ctrl-C (or keylat gets SIGTERM, or its terminal closes), keylat stops typing and erases the
 letters it typed; a second Ctrl-C quits at once. If another window of the measured app comes to its front,
 keylat stops typing and erasing at once, since the keys would go to that window, and says how many of its
-letters are left in the measured one.
+letters are left in the measured one. A measured window that only left the screen (another desktop, the app
+hidden) is erased as when another app is in front.
 
 ### Options
 

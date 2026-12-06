@@ -53,8 +53,9 @@ pub trait Target {
     fn press(&mut self, code: u16);
     /// Whether the measured app is in front with the measured window as its front window.
     fn in_front(&mut self) -> bool;
-    /// Whether the measured window is still the app's front window: the one the app's key
-    /// presses go to, in front or not.
+    /// Whether no other window of the app has become its front window, the one the app's key
+    /// presses go to. A measured window that is merely off screen (another desktop, the app
+    /// hidden) still counts as ours.
     fn ours(&mut self) -> bool;
     /// Whether the person asked keylat to stop (Ctrl-C).
     fn interrupted(&mut self) -> bool;
@@ -194,6 +195,12 @@ fn timed(
     Ok(out)
 }
 
+/// Whether no window other than `ours` is the app's front window. None means the app has no
+/// window on screen now: ours is off screen, not replaced.
+pub fn no_other_window(front: Option<u32>, ours: u32) -> bool {
+    front.is_none_or(|w| w == ours)
+}
+
 /// The rows of the frame that count as the typing row: the rows the first letter changed,
 /// with 4 points to spare.
 pub fn band(row: Rect, scale: f64) -> (usize, usize) {
@@ -323,10 +330,10 @@ impl Target for Live {
         keys::press(self.pid, code);
     }
     fn in_front(&mut self) -> bool {
-        keys::frontmost() == Some(self.pid) && self.ours()
+        keys::frontmost() == Some(self.pid) && keys::front_window(self.pid) == Some(self.window)
     }
     fn ours(&mut self) -> bool {
-        keys::front_window(self.pid) == Some(self.window)
+        no_other_window(keys::front_window(self.pid), self.window)
     }
     fn interrupted(&mut self) -> bool {
         keys::interrupted()

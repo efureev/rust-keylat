@@ -15,7 +15,8 @@ comparable.
   same color theme.
 - **`cat` in the window.** The tty echoes the letters, so the shell, its prompt and its plugins stay out of the
   result, and every terminal does the same work. Every letter that showed is erased again, also when the run
-  stops early.
+  stops early, unless another window of the measured app came to its front: then keylat leaves the letters and
+  says how many.
 - **Cursor blinking off.** A blinking cursor changes the window by itself, and keylat refuses such a window.
 - **Self-test first.** Run `keylat selftest` once on that Mac before the comparison.
 

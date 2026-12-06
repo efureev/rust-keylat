@@ -34,10 +34,12 @@ block carries a `SAFETY:` comment.
 ## The Target seam
 
 `time_presses` sees the window only through the `Target` trait: the clock, pressing a key, whether the app is in
-front, whether Ctrl-C was pressed, the next frame, and waiting. The live target (`Live`) maps these to `mach_absolute_time`,
-`CGEventPostToPid`, `NSWorkspace` and the capture's channel. The tests use a scripted window with virtual
+front with the measured window as its front window, whether another window of the app has come to its front,
+whether Ctrl-C was pressed, the next frame, and waiting. The live target (`Live`) maps these to `mach_absolute_time`,
+`CGEventPostToPid`, `NSWorkspace`, the window list (`CGWindowListCopyWindowInfo`) and the capture's channel. The tests use a scripted window with virtual
 time. In it, a letter shows after a set delay, and the window can blink, lose presses, redraw the row late or
-without end, send stray frames, lose the front or get Ctrl-C. It also counts Backspaces with nothing of keylat's
+without end, send stray frames, lose the front to another app or to another of its windows, leave the screen,
+or get Ctrl-C. It also counts Backspaces with nothing of keylat's
 left to erase: each would erase the person's own text. The whole algorithm is therefore tested without a screen, permissions or waiting.
 
 ## The bait
