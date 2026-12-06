@@ -167,10 +167,12 @@ fn parent(pid: i32) -> Option<i32> {
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
 /// Makes Ctrl-C, SIGTERM and SIGHUP (the terminal closing) ask the run to stop, so that it
-/// erases what it typed; a second one exits at once.
+/// erases what it typed. Only a second Ctrl-C exits at once: closing a terminal can send
+/// SIGHUP twice (the shell passes it on, and the kernel sends its own), and that must not
+/// cut the erasing short.
 pub fn catch_interrupt() {
-    extern "C" fn on_signal(_: libc::c_int) {
-        if INTERRUPTED.swap(true, Ordering::SeqCst) {
+    extern "C" fn on_signal(signal: libc::c_int) {
+        if INTERRUPTED.swap(true, Ordering::SeqCst) && signal == libc::SIGINT {
             // SAFETY: _exit is async-signal-safe.
             unsafe { libc::_exit(130) };
         }

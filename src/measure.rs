@@ -117,9 +117,13 @@ pub fn time_presses(
     log(&format!("typing row: pixels {}..{}", band.0, band.1));
 
     let mut typed = 0;
-    let result = timed(t, s, band, &mut typed, log);
+    // Erase also when something panics in the middle (a failed write to a closed terminal,
+    // say): the letters must not stay behind.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        timed(t, s, band, &mut typed, log)
+    }));
     erase(t, typed, band);
-    result
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
 /// The timed letters. `typed` counts the letters on the row now: only letters that showed,

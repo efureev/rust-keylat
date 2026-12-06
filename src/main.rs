@@ -1,5 +1,7 @@
 //! keylat: keyboard-to-screen latency of a macOS window.
 
+use std::io::Write;
+
 use keylat::cli::{self, App, Command};
 use keylat::{bait, keys, measure, output, stats};
 
@@ -13,13 +15,13 @@ fn main() {
     let command = match cli::parse(&args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("keylat: {e}\n");
-            eprint!("{}", cli::USAGE);
+            note(&format!("{e}\n"));
+            let _ = std::io::stderr().write_all(cli::USAGE.as_bytes());
             std::process::exit(2)
         }
     };
     if let Err(e) = run(command) {
-        eprintln!("keylat: {e}");
+        note(&e);
         std::process::exit(if keys::interrupted() { 130 } else { 1 });
     }
 }
@@ -30,15 +32,15 @@ fn run(command: Command) -> Result<(), String> {
     if matches!(command, Command::Measure { .. } | Command::Selftest { .. }) {
         keys::catch_interrupt();
     }
-    let log = &mut |m: &str| eprintln!("keylat: {m}");
+    let log = &mut |m: &str| note(m);
     match command {
         Command::Check { request } => {
             if request {
                 keys::request_access();
             }
             let (screen, keys) = keys::access();
-            println!("Screen Recording: {}", yes(screen));
-            println!("Accessibility (post key events): {}", yes(keys));
+            out(&format!("Screen Recording: {}\n", yes(screen)));
+            out(&format!("Accessibility (post key events): {}\n", yes(keys)));
             Ok(())
         }
         Command::Bait { delay, pid_file } => bait::run(delay, pid_file),
@@ -54,9 +56,9 @@ fn run(command: Command) -> Result<(), String> {
             };
             let report = measure::run(pid, &settings, log)?;
             if json {
-                println!("{}", output::json(&report));
+                out(&format!("{}\n", output::json(&report)));
             } else {
-                print!("{}", output::summary(&report));
+                out(&output::summary(&report));
             }
             Ok(())
         }
@@ -68,7 +70,7 @@ fn run(command: Command) -> Result<(), String> {
                 let bait = bait::launch(d)?;
                 let report = measure::run(bait.pid, &settings, log)?;
                 drop(bait);
-                print!("{}", output::summary(&report));
+                out(&output::summary(&report));
                 means.push(
                     stats::summarize(&report.samples.latency)
                         .ok_or("no samples")?
@@ -76,16 +78,29 @@ fn run(command: Command) -> Result<(), String> {
                 );
             }
             let seen = means[1] - means[0];
-            println!("delay {delay} ms, measured {seen:.1} ms (tolerance {TOLERANCE} ms)");
+            out(&format!(
+                "delay {delay} ms, measured {seen:.1} ms (tolerance {TOLERANCE} ms)\n"
+            ));
             if (seen - delay).abs() > TOLERANCE {
                 return Err(format!(
                     "selftest failed: the delay of {delay} ms measured as {seen:.1} ms"
                 ));
             }
-            println!("selftest passed");
+            out("selftest passed\n");
             Ok(())
         }
     }
+}
+
+/// Writes to standard output. A closed terminal is no reason to panic: the run has to
+/// finish erasing what it typed.
+fn out(text: &str) {
+    let _ = std::io::stdout().write_all(text.as_bytes());
+}
+
+/// Writes a line to standard error, for the same reason without panicking.
+fn note(text: &str) {
+    let _ = writeln!(std::io::stderr(), "keylat: {text}");
 }
 
 fn yes(b: bool) -> &'static str {

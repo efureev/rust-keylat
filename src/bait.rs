@@ -217,7 +217,8 @@ pub fn launch(delay_ms: f64) -> Result<Bait, String> {
         }
         pump(Duration::from_millis(50));
     }
-    end_leftovers();
+    // A bait that started just now: end it before its directory goes.
+    end_bait(&pid_file);
     let _ = std::fs::remove_dir_all(&dir);
     Err("the bait did not start".into())
 }
@@ -252,6 +253,20 @@ pub fn end_leftovers() {
             app.forceTerminate();
         }
         let _ = std::fs::remove_dir_all(entry.path());
+    }
+}
+
+/// Ends the bait whose pid the file holds, if that pid is still a bait app.
+fn end_bait(pid_file: &Path) {
+    let bait = std::fs::read_to_string(pid_file)
+        .ok()
+        .and_then(|s| s.trim().parse::<i32>().ok());
+    if let Some(app) = bait.and_then(NSRunningApplication::runningApplicationWithProcessIdentifier)
+        && app
+            .bundleIdentifier()
+            .is_some_and(|id| id.to_string() == BUNDLE_ID)
+    {
+        app.forceTerminate();
     }
 }
 
