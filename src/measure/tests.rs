@@ -73,11 +73,7 @@ impl Fake {
     fn new(latency_ms: u64) -> Fake {
         Fake {
             now: 0,
-            frames: VecDeque::from([Frame {
-                display: 0,
-                arrived: MS,
-                changed: None,
-            }]),
+            frames: VecDeque::from([Frame::new(0, MS, Vec::new())]),
             latency: latency_ms * MS,
             capture: 2 * MS,
             lose_every: None,
@@ -109,11 +105,12 @@ impl Fake {
     }
 
     fn show(&mut self, display: u64, changed: Rect) {
-        let f = Frame {
-            display,
-            arrived: display + self.capture,
-            changed: Some(changed),
-        };
+        self.show_runs(display, vec![changed]);
+    }
+
+    /// A frame that changes several runs of rows at once.
+    fn show_runs(&mut self, display: u64, runs: Vec<Rect>) {
+        let f = Frame::new(display, display + self.capture, runs);
         let at = self
             .frames
             .iter()
@@ -207,25 +204,37 @@ impl Fake {
         }
     }
 
-    /// As the app goes inactive, it redraws its title bar; with dimming, the whole window.
+    /// As the app goes inactive, it redraws its title bar and, in the same frame, its cursor
+    /// on the typing row (hollow, as terminals draw it unfocused); with dimming, the whole
+    /// window.
     fn deactivate_when_due(&mut self) {
         if self.front_for == Some(self.presses) {
-            let whole = Rect {
-                x0: 0,
-                y0: 0,
-                x1: 400,
-                y1: 300,
-            };
-            let title = Rect {
-                x0: 0,
-                y0: 0,
-                x1: 400,
-                y1: 20,
-            };
-            self.show(
-                self.now + 3 * MS,
-                if self.dim_inactive { whole } else { title },
-            );
+            let at = self.now + 3 * MS;
+            if self.dim_inactive {
+                self.show(
+                    at,
+                    Rect {
+                        x0: 0,
+                        y0: 0,
+                        x1: 400,
+                        y1: 300,
+                    },
+                );
+            } else {
+                let title = Rect {
+                    x0: 0,
+                    y0: 0,
+                    x1: 400,
+                    y1: 20,
+                };
+                let cursor = Rect {
+                    x0: 30,
+                    y0: ROW.y0,
+                    x1: 40,
+                    y1: ROW.y1,
+                };
+                self.show_runs(at, vec![title, cursor]);
+            }
         }
     }
 }
@@ -272,11 +281,7 @@ impl Target for Fake {
         {
             self.now = self.now.max(self.next_blink);
             self.next_blink += 500 * MS;
-            return Some(Frame {
-                display: self.now,
-                arrived: self.now,
-                changed: Some(ROW),
-            });
+            return Some(Frame::new(self.now, self.now, vec![ROW]));
         }
         match self.frames.front() {
             Some(f) if f.arrived <= deadline => {
@@ -653,15 +658,17 @@ fn the_log_says_how_many_letters_it_erases() {
 
 #[test]
 fn a_change_reaching_past_the_typing_row_is_noted_even_when_it_covers_it() {
-    let at = |y0, y1| Frame {
-        display: 0,
-        arrived: 0,
-        changed: Some(Rect {
-            x0: 0,
-            y0,
-            x1: 10,
-            y1,
-        }),
+    let at = |y0, y1| {
+        Frame::new(
+            0,
+            0,
+            vec![Rect {
+                x0: 0,
+                y0,
+                x1: 10,
+                y1,
+            }],
+        )
     };
     let row = Row::new((92, 148));
     assert!(row.on(&at(100, 140)), "inside the row: an answer");
@@ -678,6 +685,24 @@ fn a_change_reaching_past_the_typing_row_is_noted_even_when_it_covers_it() {
     // A title bar redrawn as the app goes inactive: counts only while the app is in front.
     let row = Row::new((92, 148));
     assert!(!row.on(&at(0, 20)), "elsewhere");
+    assert!(row.strayed(true).is_some());
+    assert!(row.strayed(false).is_none());
+    // With the cursor on the typing row in the same frame: still not an answer, and with the
+    // app inactive still harmless, since each run is judged on its own.
+    let row = Row::new((92, 148));
+    let title = Rect {
+        x0: 0,
+        y0: 0,
+        x1: 400,
+        y1: 20,
+    };
+    let cursor = Rect {
+        x0: 30,
+        y0: 100,
+        x1: 40,
+        y1: 140,
+    };
+    assert!(!row.on(&Frame::new(0, 0, vec![title, cursor])));
     assert!(row.strayed(true).is_some());
     assert!(row.strayed(false).is_none());
 }
