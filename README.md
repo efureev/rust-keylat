@@ -121,6 +121,8 @@ to keylat and on every new Mac. What it does not catch is listed in [docs/method
 - Nothing else in the window may change while keylat runs: a blinking cursor, a clock or an animation stops
   the run at the start. Later, any change outside the typing row stops typing and erasing at once, and keylat's
   letters stay: it may mean another tab or pane of the window is in front, and the keys would go there.
+  keylat cannot see a switch to a pane beside the measured one when only that row changes (for example,
+  panes side by side with dimming of inactive panes turned off): leave the panes alone while it runs.
 - The first letter, which keylat uses to find the typing row, must change only that row.
 - A line of `--line` letters must fit in one row of the window. A letter that wraps to the next row changes
   the window outside the typing row and stops the run; the letters stay.

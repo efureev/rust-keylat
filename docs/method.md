@@ -32,9 +32,10 @@ describes what it does step by step, what the number includes, and how far it ca
    1. waits a random 10–39 ms, so presses land at random points of the display's refresh cycle;
    2. stops the run if you pressed Ctrl-C (or keylat got SIGTERM or SIGHUP), if another app is in front, or if
       the measured window is no longer the app's front window;
-   3. looks at the frames that have already arrived and drops them; if any changed the window outside the
-      typing row, the run stops without erasing: another tab or pane of the window may be in front, and the
-      keys would go there;
+   3. looks at the frames that have already arrived and drops them; if any changed the window beyond the
+      typing row (a change that covers the row and more counts too: switching tabs redraws everything), the
+      run stops without erasing: another tab or pane of the window may be in front, and the keys would go
+      there. Such a frame is never taken as an answer either;
    4. reads the host clock (`mach_absolute_time`) and posts the key down and up to the app's process
       (`CGEventPostToPid`);
    5. waits up to 1 s for the first frame that both changed the typing row and has a display time after the

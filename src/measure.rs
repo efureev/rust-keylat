@@ -142,6 +142,7 @@ pub fn time_presses(
     match (result, stopped) {
         (result, None) => result,
         (Ok(_), Some(stopped)) => Err(stopped),
+        (Err(e), Some(stopped)) if stopped.starts_with(&e) => Err(stopped),
         (Err(e), Some(stopped)) => Err(format!("{e}; {stopped}")),
     }
 }
@@ -179,9 +180,15 @@ fn timed(
         }
         let t0 = t.now();
         t.press(keys::LETTER);
-        match next(t, TIMEOUT, |f| row.on(f) && f.display >= t0) {
+        let answer = next(t, TIMEOUT, |f| row.on(f) && f.display >= t0);
+        if answer.is_some() {
+            *typed += 1;
+        }
+        if let Some(why) = row.strayed() {
+            return Err(why);
+        }
+        match answer {
             Some(f) => {
-                *typed += 1;
                 in_a_row = 0;
                 if i >= s.warmup {
                     out.latency.push(t.ms(f.display as i64 - t0 as i64));
@@ -245,10 +252,12 @@ impl Row {
         }
     }
 
-    /// Whether the frame changed the typing row; notes a change elsewhere.
+    /// Whether the frame changed the typing row and nothing else. A change that reaches past
+    /// the row is noted, even when it covers the row too: switching tabs redraws the whole
+    /// window, the row included.
     fn on(&self, f: &Frame) -> bool {
         match f.changed {
-            Some(_) if on_row(f, self.band) => true,
+            Some(r) if r.y0 >= self.band.0 && r.y1 <= self.band.1 => true,
             Some(r) => {
                 self.stray
                     .set(Some(self.stray.get().map_or(r, |o| o.union(r))));
