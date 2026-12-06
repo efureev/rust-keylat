@@ -36,6 +36,8 @@ struct Fake {
     window_for: Option<usize>,
     /// Presses that went to another window of the app.
     presses_in_other_window: usize,
+    /// The measured window leaves the screen (another desktop) after this many presses.
+    gone_for: Option<usize>,
     /// Each key redraws the row once more, this long after it showed.
     echo: Option<u64>,
     /// Each letter keeps changing the row every 50 ms for 2 s.
@@ -72,6 +74,7 @@ impl Fake {
             front_for: None,
             window_for: None,
             presses_in_other_window: 0,
+            gone_for: None,
             echo: None,
             flicker: false,
             interrupt_after: None,
@@ -171,7 +174,9 @@ impl Target for Fake {
         }
     }
     fn in_front(&mut self) -> bool {
-        self.front_for.is_none_or(|n| self.presses < n) && self.ours()
+        self.front_for.is_none_or(|n| self.presses < n)
+            && self.ours()
+            && self.gone_for.is_none_or(|n| self.presses < n)
     }
     fn ours(&mut self) -> bool {
         self.window_for.is_none_or(|n| self.presses < n)
@@ -407,6 +412,19 @@ fn another_window_of_the_app_in_front_gets_no_letter_and_no_backspace() {
 }
 
 #[test]
+fn a_window_that_left_the_screen_stops_the_letters_and_is_erased() {
+    let mut fake = Fake::new(10);
+    fake.gone_for = Some(30);
+    let err = run(&mut fake, &settings(100)).unwrap_err();
+    assert!(
+        err.contains("another app or window came to the front"),
+        "{err}"
+    );
+    assert!(!err.contains("left in the measured window"), "{err}");
+    assert_eq!((fake.typed, fake.over_erased), (0, 0));
+}
+
+#[test]
 fn ctrl_c_stops_the_letters_and_erases_what_showed() {
     let mut fake = Fake::new(10);
     fake.interrupt_after = Some(25);
@@ -499,4 +517,11 @@ fn the_typing_row_has_four_points_to_spare() {
         },
         (92, 148)
     ));
+}
+
+#[test]
+fn only_another_window_in_front_is_not_ours() {
+    assert!(no_other_window(Some(7), 7));
+    assert!(no_other_window(None, 7), "off screen is not replaced");
+    assert!(!no_other_window(Some(8), 7));
 }
