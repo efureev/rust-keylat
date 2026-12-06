@@ -4,12 +4,16 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use std::ptr::NonNull;
+
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+use objc2_application_services::{AXError, AXUIElement, AXValue, AXValueType};
+use objc2_core_foundation::{CFRetained, CFString, CFType, CGPoint, CGSize};
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGPreflightPostEventAccess, CGPreflightScreenCaptureAccess,
-    CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowLayer,
-    kCGWindowNumber, kCGWindowOwnerPID,
+    CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID, kCGWindowBounds,
+    kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 
@@ -103,14 +107,32 @@ pub fn request_access() {
     }
 }
 
-/// The windows on screen, front to back: owner pid, level and window number.
-fn on_screen_windows() -> Vec<(i64, i64, u32)> {
+/// A window from the window list.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Listed {
+    pub owner: i64,
+    pub layer: i64,
+    pub number: u32,
+    /// The frame in points, from the top left of the main display.
+    pub frame: Frame,
+}
+
+/// A window frame in points: x, y of the top left corner, width, height.
+pub type Frame = (f64, f64, f64, f64);
+
+/// Whether two frames are the same window's, to within the rounding of either list.
+pub fn same_frame(a: Frame, b: Frame) -> bool {
+    let near = |p: f64, q: f64| (p - q).abs() <= 1.0;
+    near(a.0, b.0) && near(a.1, b.1) && near(a.2, b.2) && near(a.3, b.3)
+}
+
+/// The windows on screen, front to back.
+fn on_screen_windows() -> Vec<Listed> {
     window_list(CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements)
 }
 
-/// The windows in the list Core Graphics gives for these options: owner pid, level and
-/// window number.
-fn window_list(options: CGWindowListOption) -> Vec<(i64, i64, u32)> {
+/// The windows in the list Core Graphics gives for these options.
+fn window_list(options: CGWindowListOption) -> Vec<Listed> {
     let Some(list) = CGWindowListCopyWindowInfo(options, kCGNullWindowID) else {
         return Vec::new();
     };
@@ -123,31 +145,80 @@ fn window_list(options: CGWindowListOption) -> Vec<(i64, i64, u32)> {
         unsafe { &*(std::ptr::from_ref(k).cast()) }
     };
     // SAFETY: reading Core Graphics' constant keys.
-    let (owner, layer, number) = unsafe {
+    let (owner, layer, number, bounds) = unsafe {
         (
             key(kCGWindowOwnerPID),
             key(kCGWindowLayer),
             key(kCGWindowNumber),
+            key(kCGWindowBounds),
         )
     };
-    let int = |w: &NSDictionary<NSString, AnyObject>, k: &NSString| {
-        w.objectForKey(k)?
-            .downcast::<NSNumber>()
-            .ok()
-            .map(|n| n.longLongValue())
+    let number_at = |w: &NSDictionary<NSString, AnyObject>, k: &NSString| {
+        w.objectForKey(k)?.downcast::<NSNumber>().ok()
     };
     list.iter()
-        .filter_map(|w| Some((int(&w, owner)?, int(&w, layer)?, int(&w, number)? as u32)))
+        .filter_map(|w| {
+            let b = w.objectForKey(bounds)?.downcast::<NSDictionary>().ok()?;
+            // SAFETY: the bounds dictionary maps NSString keys to NSNumber values.
+            let b: &NSDictionary<NSString, AnyObject> =
+                unsafe { &*(std::ptr::from_ref(&*b).cast()) };
+            let side =
+                |name: &str| number_at(b, &NSString::from_str(name)).map(|n| n.doubleValue());
+            Some(Listed {
+                owner: number_at(&w, owner)?.longLongValue(),
+                layer: number_at(&w, layer)?.longLongValue(),
+                number: number_at(&w, number)?.longLongValue() as u32,
+                frame: (side("X")?, side("Y")?, side("Width")?, side("Height")?),
+            })
+        })
         .collect()
 }
 
-/// The app's front window at the normal level: the one its key presses go to. Window lists
-/// are ordered front to back.
+/// The app's focused window: the one its key presses go to, as Accessibility reports it,
+/// found in the list of windows on screen by its frame. The order of windows on screen is no
+/// guide: an app also owns small windows above its own, such as the input source indicator
+/// that appears as one types, and since macOS 26 the menu bar on every display.
 pub fn front_window(pid: i32) -> Option<u32> {
+    let focused = focused_frame(pid)?;
     on_screen_windows()
         .into_iter()
-        .find(|&(owner, layer, _)| owner == i64::from(pid) && layer == 0)
-        .map(|(_, _, number)| number)
+        .find(|w| w.owner == i64::from(pid) && w.layer == 0 && same_frame(w.frame, focused))
+        .map(|w| w.number)
+}
+
+/// The frame of the app's focused window through Accessibility.
+fn focused_frame(pid: i32) -> Option<Frame> {
+    // SAFETY: creating an Accessibility reference to an app has no preconditions.
+    let app = unsafe { AXUIElement::new_application(pid) };
+    let window = attribute(&app, "AXFocusedWindow")?
+        .downcast::<AXUIElement>()
+        .ok()?;
+    let position = attribute(&window, "AXPosition")?
+        .downcast::<AXValue>()
+        .ok()?;
+    let size = attribute(&window, "AXSize")?.downcast::<AXValue>().ok()?;
+    let mut p = CGPoint::new(0.0, 0.0);
+    let mut s = CGSize::new(0.0, 0.0);
+    // SAFETY: each pointer is to a live value of the type named.
+    let read = unsafe {
+        position.value(AXValueType::CGPoint, NonNull::from(&mut p).cast())
+            && size.value(AXValueType::CGSize, NonNull::from(&mut s).cast())
+    };
+    read.then_some((p.x, p.y, s.width, s.height))
+}
+
+/// An Accessibility attribute of an element.
+fn attribute(element: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
+    let mut value: *const CFType = std::ptr::null();
+    // SAFETY: the out-pointer is to a live, null-initialised reference.
+    let error = unsafe {
+        element.copy_attribute_value(&CFString::from_str(name), NonNull::from(&mut value))
+    };
+    if error != AXError::Success {
+        return None;
+    }
+    // SAFETY: on success the value is a +1 reference we now own.
+    NonNull::new(value.cast_mut()).map(|v| unsafe { CFRetained::from_raw(v) })
 }
 
 /// Whether the window still exists, on screen or not. The list of all windows holds hidden
@@ -156,14 +227,12 @@ pub fn front_window(pid: i32) -> Option<u32> {
 pub fn exists(window: u32) -> bool {
     window_list(CGWindowListOption::OptionAll)
         .iter()
-        .any(|&(_, _, number)| number == window)
+        .any(|w| w.number == window)
 }
 
 /// Whether the window is on screen now: not on another desktop, hidden or minimized.
 pub fn on_screen(window: u32) -> bool {
-    on_screen_windows()
-        .iter()
-        .any(|&(_, _, number)| number == window)
+    on_screen_windows().iter().any(|w| w.number == window)
 }
 
 /// Whether the process is keylat itself or one of its ancestors: the terminal keylat runs
@@ -234,6 +303,18 @@ mod tests {
         assert!(is_own(std::process::id() as i32));
         assert!(is_own(parent(std::process::id() as i32).unwrap()));
         assert!(!is_own(i32::MAX));
+    }
+
+    #[test]
+    fn frames_match_to_within_a_point() {
+        let a = (2912.0, 408.0, 640.0, 152.0);
+        assert!(same_frame(a, a));
+        assert!(same_frame(a, (2912.5, 407.5, 640.0, 152.0)));
+        assert!(
+            !same_frame(a, (2912.0, 414.0, 640.0, 20.0)),
+            "a small window at the top"
+        );
+        assert!(!same_frame(a, (0.0, 0.0, 1728.0, 33.0)), "a menu bar");
     }
 
     #[test]

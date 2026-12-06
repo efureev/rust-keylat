@@ -73,8 +73,10 @@ pub trait Target {
     fn idle(&mut self, d: Duration);
 }
 
-/// How long the window must stay still before the first letter.
+/// How long the window must stay still in a row before the first letter.
 pub const QUIET: Duration = Duration::from_millis(1500);
+/// How long keylat waits for that at most.
+pub const QUIET_MAX: Duration = Duration::from_secs(8);
 /// How long a press may take to show.
 pub const TIMEOUT: Duration = Duration::from_secs(1);
 /// After a press shows, the typing row must stay still this long before the next press:
@@ -98,12 +100,33 @@ pub fn time_presses(
     // The first frame: the picture to compare the next ones with.
     next(t, Duration::from_secs(3), |_| true).ok_or("no frames from the window")?;
 
-    log("checking that the window is still without input");
-    if let Some(r) = changes(t, QUIET) {
+    // A window just brought to the front redraws once or twice on its own: as it becomes
+    // active, and as macOS marks it as being captured. Such a redraw only restarts the wait;
+    // a window that keeps changing (a blinking cursor, a clock) never stays still long enough.
+    log("waiting for the window to stay still");
+    if let Err(r) = still(t, QUIET, QUIET_MAX) {
         return Err(format!(
-            "the window changed with no input ({r:?} px): turn off cursor blinking and anything animated"
+            "the window kept changing with no input ({r:?} px): turn off cursor blinking and anything animated"
         ));
     }
+
+    if t.interrupted() {
+        return Err("interrupted".into());
+    }
+    // One letter typed and erased to wake the window: the first key press may redraw more
+    // than the typing row (the window becoming active for real), and that must not widen it.
+    log("waking the window");
+    front(t)?;
+    let t0 = t.now();
+    t.press(keys::LETTER);
+    if next(t, TIMEOUT, |f| f.display >= t0 && f.changed.is_some()).is_none() {
+        return Err(
+            "the window did not change after a key press: is a shell or cat running in it?".into(),
+        );
+    }
+    let _ = settle(t, |f| f.changed.is_some());
+    t.press(keys::BACKSPACE);
+    let _ = settle(t, |f| f.changed.is_some());
 
     if t.interrupted() {
         return Err("interrupted".into());
@@ -340,16 +363,26 @@ fn next(t: &mut impl Target, within: Duration, test: impl Fn(&Frame) -> bool) ->
     None
 }
 
-/// Everything that changed in the window during the time.
-fn changes(t: &mut impl Target, time: Duration) -> Option<Rect> {
-    let deadline = t.now() + t.ticks(time);
-    let mut out: Option<Rect> = None;
-    while let Some(f) = t.frame(deadline) {
-        if let Some(r) = f.changed {
-            out = Some(out.map_or(r, |o| o.union(r)));
+/// Waits until the window has not changed for `need` in a row, at most `max`; everything
+/// that changed meanwhile when it never stayed still that long.
+fn still(t: &mut impl Target, need: Duration, max: Duration) -> Result<(), Rect> {
+    let start = t.now();
+    let mut last = start;
+    let mut seen: Option<Rect> = None;
+    loop {
+        match t.frame(last + t.ticks(need)) {
+            None => return Ok(()),
+            Some(f) => {
+                if let Some(r) = f.changed {
+                    seen = Some(seen.map_or(r, |o| o.union(r)));
+                    last = t.now();
+                    if last - start > t.ticks(max) {
+                        return Err(seen.unwrap());
+                    }
+                }
+            }
         }
     }
-    out
 }
 
 /// Waits until no frame passes the test for [`STILL`]; everything those frames changed.
@@ -505,12 +538,20 @@ pub fn run(pid: i32, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<R
     }
     keys::bring_front(pid)?;
     let (window, app) = find_window(pid)?;
+    // SAFETY: a plain getter on a valid object.
+    let id = unsafe { window.windowID() };
+    // The window draws itself anew when it becomes the key window: wait for that before the
+    // capture starts, so that the redraw does not pass for a change of its own.
+    for _ in 0..250 {
+        if keys::front_window(pid) == Some(id) {
+            break;
+        }
+        pump(Duration::from_millis(20));
+    }
     let capture = Capture::start(&window)?;
     // SAFETY: a plain getter on a valid object.
     let frame = unsafe { window.frame() };
     let scale = capture.scale;
-    // SAFETY: a plain getter on a valid object.
-    let id = unsafe { window.windowID() };
     let mut live = Live {
         pid,
         window: id,

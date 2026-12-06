@@ -16,7 +16,7 @@ block carries a `SAFETY:` comment.
 | `cli.rs` | Parses the command line into a `Command`; the usage text |
 | `measure.rs` | The algorithm of a run (`time_presses`) over a `Target`; the live target; finding the app and its window |
 | `capture.rs` | The ScreenCaptureKit stream of one window; the frame diff |
-| `keys.rs` | Posting key presses; the app in front and its front window; keylat's own processes; Ctrl-C; the two permissions |
+| `keys.rs` | Posting key presses; the app in front and its focused window (Accessibility); keylat's own processes; Ctrl-C; the two permissions |
 | `bait.rs` | The bait window, its app bundle for the self-test, and cleaning up after interrupted self-tests |
 | `clock.rs` | Host time in mach ticks, and conversion to milliseconds |
 | `stats.rs` | The summary: percentiles, mean, standard deviation |

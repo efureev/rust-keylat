@@ -12,8 +12,11 @@ describes what it does step by step, what the number includes, and how far it ca
    Inside tmux or screen the terminal is not among keylat's parents, so this check cannot see it.
 2. **The front.** keylat brings the app to the front through Launch Services (`open -a`), the way the Dock
    does. Since macOS 14, an app that is not in front can ask for activation but cannot take it.
-3. **The window.** keylat takes the app's front window at the normal window level: the one the app's key
-   presses go to.
+3. **The window.** keylat takes the app's focused window as Accessibility reports it (`AXFocusedWindow`): the
+   one the app's key presses go to. It finds that window among the windows on screen by its frame. The order
+   of windows on screen is no guide: an app also owns small windows above its own, such as the input source
+   indicator that appears as one types, and since macOS 26 its menu bar on every display. keylat waits until
+   the window is the focused one before it starts the capture.
 4. **The capture.** keylat starts a ScreenCaptureKit stream of that one window:
    - at its full pixel size, in BGRA;
    - with a minimum frame interval of 1 ms, so the display alone limits the rate;
@@ -23,9 +26,14 @@ describes what it does step by step, what the number includes, and how far it ca
    what changed, as runs of changed pixel rows with unchanged rows between them, and the frame's display time
    (`SCStreamFrameInfoDisplayTime`, in host-time ticks). A title bar and a cursor redrawn in one frame are two
    runs, judged one by one.
-5. **The quiet check.** For 1.5 s keylat types nothing and watches. If the window changes anyway (a blinking
-   cursor, a clock, an animation), the run stops: such changes could not be told apart from the letters.
-6. **The typing row.** keylat types one letter and waits up to 1 s for the first frame shown after the press
+5. **The quiet check.** keylat types nothing and waits, up to 8 s, for the window to stay unchanged for 1.5 s
+   in a row. A window just brought to the front redraws once or twice on its own: as it becomes active, and as
+   macOS marks it as being captured (a badge in place of the window buttons). Such a redraw only restarts the
+   wait. A window that keeps changing (a blinking cursor, a clock, an animation) never stays still that long,
+   and the run stops: such changes could not be told apart from the letters.
+6. **The typing row.** First keylat types one letter and erases it, to wake the window: its first key press
+   may redraw more than the typing row, as the window becomes active for real. (The Backspace is pressed only
+   if the letter changed the window.) Then keylat types one letter and waits up to 1 s for the first frame shown after the press
    that changed anything. Then it collects the changes until the window has been still for 100 ms. The rows
    that changed, with 4 points to spare above and below, become the typing row, and keylat erases the letter.
    This first letter must change only the typing row: anything else it changes widens the row.
