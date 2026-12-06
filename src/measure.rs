@@ -197,9 +197,10 @@ fn timed(
         row.mixed.set(false);
         t.press(keys::LETTER);
         let answer = next(t, TIMEOUT, |f| row.on(f) && f.display >= t0);
+        let mixed = answer.is_none() && row.mixed.get();
         if answer.is_some() {
             *typed += 1;
-        } else if row.mixed.get() {
+        } else if mixed {
             // Shown together with something else: maybe the letter, maybe only the cursor.
             // Erasing it could take a character of the person's; it is reported instead.
             *maybe += 1;
@@ -216,7 +217,9 @@ fn timed(
                 }
             }
             None => {
-                if i >= s.warmup {
+                // A press that changed the row together with something else is not lost:
+                // it is counted as a letter that may be left.
+                if i >= s.warmup && !mixed {
                     out.lost += 1;
                 }
                 in_a_row += 1;
