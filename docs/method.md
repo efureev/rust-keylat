@@ -20,8 +20,9 @@ describes what it does step by step, what the number includes, and how far it ca
    - without the mouse pointer or the window shadow.
 
    For every new frame, keylat copies the pixels and compares them with the frame before. It keeps two things:
-   the rectangle that changed and the frame's display time (`SCStreamFrameInfoDisplayTime`, in host-time
-   ticks).
+   what changed, as runs of changed pixel rows with unchanged rows between them, and the frame's display time
+   (`SCStreamFrameInfoDisplayTime`, in host-time ticks). A title bar and a cursor redrawn in one frame are two
+   runs, judged one by one.
 5. **The quiet check.** For 1.5 s keylat types nothing and watches. If the window changes anyway (a blinking
    cursor, a clock, an animation), the run stops: such changes could not be told apart from the letters.
 6. **The typing row.** keylat types one letter and waits up to 1 s for the first frame shown after the press

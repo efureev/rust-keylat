@@ -49,15 +49,30 @@ impl Rect {
 }
 
 /// One frame of the window.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Frame {
     /// When the frame reached the screen, in mach ticks (SCStreamFrameInfoDisplayTime).
     pub display: u64,
     /// When the frame reached this program.
     pub arrived: u64,
-    /// The pixels that differ from the frame before; None for the first frame and for a
-    /// frame identical to the one before.
+    /// The pixels that differ from the frame before, all of them; None for the first frame
+    /// and for a frame identical to the one before.
     pub changed: Option<Rect>,
+    /// The same pixels as runs of changed pixel rows, top to bottom, with unchanged rows
+    /// between them: a title bar and a cursor redrawn in one frame are two runs.
+    pub spans: Vec<Rect>,
+}
+
+impl Frame {
+    pub fn new(display: u64, arrived: u64, spans: Vec<Rect>) -> Frame {
+        let changed = spans.iter().copied().reduce(Rect::union);
+        Frame {
+            display,
+            arrived,
+            changed,
+            spans,
+        }
+    }
 }
 
 struct Sink {
@@ -156,18 +171,14 @@ impl FrameSink {
             .sink
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let changed = if sink.width == width && sink.prev.len() == pixels.len() {
+        let spans = if sink.width == width && sink.prev.len() == pixels.len() {
             diff(&sink.prev, &pixels, width)
         } else {
-            None
+            Vec::new()
         };
         sink.prev = pixels;
         sink.width = width;
-        let _ = sink.tx.send(Frame {
-            display,
-            arrived,
-            changed,
-        });
+        let _ = sink.tx.send(Frame::new(display, arrived, spans));
     }
 }
 
@@ -195,12 +206,16 @@ fn frame_info(buffer: &CMSampleBuffer) -> Option<(isize, u64)> {
     Some((status, display))
 }
 
-/// The rectangle of pixels that differ between two frames of the same size.
-pub fn diff(a: &[u8], b: &[u8], width: usize) -> Option<Rect> {
+/// The pixels that differ between two frames of the same size, as runs of changed rows:
+/// each run is the rows from one unchanged row to the next, with the columns that changed
+/// in them.
+pub fn diff(a: &[u8], b: &[u8], width: usize) -> Vec<Rect> {
     let row = width * 4;
-    let mut out: Option<Rect> = None;
+    let mut spans: Vec<Rect> = Vec::new();
+    let mut open = false;
     for (y, (ra, rb)) in a.chunks_exact(row).zip(b.chunks_exact(row)).enumerate() {
         if ra == rb {
+            open = false;
             continue;
         }
         let same = |x: &usize| ra[x * 4..x * 4 + 4] == rb[x * 4..x * 4 + 4];
@@ -212,9 +227,13 @@ pub fn diff(a: &[u8], b: &[u8], width: usize) -> Option<Rect> {
             x1,
             y1: y + 1,
         };
-        out = Some(out.map_or(r, |o| o.union(r)));
+        match spans.last_mut() {
+            Some(last) if open => *last = last.union(r),
+            _ => spans.push(r),
+        }
+        open = true;
     }
-    out
+    spans
 }
 
 /// The shareable windows: on screen, without the desktop.
@@ -394,7 +413,7 @@ mod tests {
 
     #[test]
     fn same_frames_have_no_change() {
-        assert_eq!(diff(&frame(8, 4), &frame(8, 4), 8), None);
+        assert_eq!(diff(&frame(8, 4), &frame(8, 4), 8), []);
     }
 
     #[test]
@@ -404,12 +423,12 @@ mod tests {
         b[(2 * 8 + 5) * 4 + 3] = 0; // x 5, y 2, alpha
         assert_eq!(
             diff(&a, &b, 8),
-            Some(Rect {
+            [Rect {
                 x0: 2,
                 y0: 1,
                 x1: 6,
                 y1: 3
-            })
+            }]
         );
     }
 
@@ -419,24 +438,48 @@ mod tests {
         b[0] = 0;
         assert_eq!(
             diff(&a, &b, 8),
-            Some(Rect {
+            [Rect {
                 x0: 0,
                 y0: 0,
                 x1: 1,
                 y1: 1
-            })
+            }]
         );
         let mut c = frame(8, 4);
         c[8 * 4 * 4 - 1] = 0;
         assert_eq!(
             diff(&a, &c, 8),
-            Some(Rect {
+            [Rect {
                 x0: 7,
                 y0: 3,
                 x1: 8,
                 y1: 4
-            })
+            }]
         );
+    }
+
+    #[test]
+    fn changes_with_unchanged_rows_between_are_separate_runs() {
+        // A title bar and a cursor redrawn in one frame.
+        let (a, mut b) = (frame(8, 6), frame(8, 6));
+        b[(8 + 1) * 4] = 0; // x 1, y 1
+        b[(4 * 8 + 6) * 4] = 0; // x 6, y 4
+        b[(5 * 8 + 3) * 4] = 0; // x 3, y 5
+        let one = Rect {
+            x0: 1,
+            y0: 1,
+            x1: 2,
+            y1: 2,
+        };
+        let two = Rect {
+            x0: 3,
+            y0: 4,
+            x1: 7,
+            y1: 6,
+        };
+        assert_eq!(diff(&a, &b, 8), [one, two]);
+        let f = Frame::new(0, 0, diff(&a, &b, 8));
+        assert_eq!(f.changed, Some(one.union(two)));
     }
 
     /// A sample buffer as ScreenCaptureKit sends it: a BGRA image of `w` × `h` pixels,

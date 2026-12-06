@@ -28,7 +28,7 @@ block carries a `SAFETY:` comment.
   (`pump`), because AppKit updates its state, such as the app in front, through the run loop.
 - **ScreenCaptureKit's callback** runs on a serial dispatch queue, `keylat.frames`. For every complete frame it
   locks the pixel buffer, copies the pixels, compares them with the frame before, and sends a `Frame` (display
-  time, arrival time, changed rectangle) to the main thread over a channel. The copy is made under the lock, and
+  time, arrival time, the runs of changed rows) to the main thread over a channel. The copy is made under the lock, and
   the buffer goes back to ScreenCaptureKit at once.
 
 ## The Target seam

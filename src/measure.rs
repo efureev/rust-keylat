@@ -251,22 +251,28 @@ impl Row {
         }
     }
 
-    /// Whether the frame changed the typing row and nothing else. A change that reaches past
-    /// the row is noted, even when it covers the row too: switching tabs redraws the whole
-    /// window, the row included.
+    /// Whether the frame changed the typing row and nothing else. Each run of changed rows
+    /// is judged on its own: a run past the row is noted, even when it covers the row too
+    /// (switching tabs redraws the whole window, the row included), while a title bar and a
+    /// cursor redrawn in one frame are a run elsewhere and a run on the row.
     fn on(&self, f: &Frame) -> bool {
-        let Some(r) = f.changed else { return false };
-        if r.y0 >= self.band.0 && r.y1 <= self.band.1 {
-            return true;
+        let mut on = false;
+        let mut stray = false;
+        for &r in &f.spans {
+            if r.y0 >= self.band.0 && r.y1 <= self.band.1 {
+                on = true;
+                continue;
+            }
+            stray = true;
+            let add = |cell: &std::cell::Cell<Option<Rect>>| {
+                cell.set(Some(cell.get().map_or(r, |o| o.union(r))))
+            };
+            add(&self.stray);
+            if r.y0 < self.band.1 && r.y1 > self.band.0 {
+                add(&self.stray_on_row);
+            }
         }
-        let add = |cell: &std::cell::Cell<Option<Rect>>| {
-            cell.set(Some(cell.get().map_or(r, |o| o.union(r))))
-        };
-        add(&self.stray);
-        if r.y0 < self.band.1 && r.y1 > self.band.0 {
-            add(&self.stray_on_row);
-        }
-        false
+        on && !stray
     }
 
     /// Looks at the frames that have arrived by now.
