@@ -231,11 +231,6 @@ pub fn band(row: Rect, scale: f64) -> (usize, usize) {
     (row.y0.saturating_sub(pad), row.y1 + pad)
 }
 
-/// Whether the frame changed something on the typing row.
-pub fn on_row(f: &Frame, band: (usize, usize)) -> bool {
-    f.changed.is_some_and(|r| r.y0 < band.1 && r.y1 > band.0)
-}
-
 /// The typing row while the run goes on: it notes every change elsewhere in the window. Such
 /// a change means the window shows something else now, such as another tab or pane in
 /// front, and its key presses may go there.
