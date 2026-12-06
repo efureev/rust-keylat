@@ -136,7 +136,7 @@ pub fn time_presses(
         timed(t, s, band, &mut typed, log)
     }));
     if typed > 0 && !matches!(result, Ok(Ok(_))) {
-        log(&format!("erasing {typed} letters"));
+        log(&format!("erasing {}", letters(typed)));
     }
     let stopped = erase(t, typed, band);
     let result = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
