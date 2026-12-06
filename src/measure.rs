@@ -128,22 +128,29 @@ pub fn time_presses(
     settled?;
     log(&format!("typing row: pixels {}..{}", band.0, band.1));
 
-    let mut typed = 0;
+    let (mut typed, mut maybe) = (0, 0);
     // Erase also when something panics in the middle (a failed write to a closed terminal,
     // say): the letters must not stay behind.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        timed(t, s, &row, &mut typed, log)
+        timed(t, s, &row, &mut typed, &mut maybe, log)
     }));
     if typed > 0 && !matches!(result, Ok(Ok(_))) {
         log(&format!("erasing {}", letters(typed)));
     }
     let stopped = erase(t, typed, &row);
     let result = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-    match (result, stopped) {
+    let result = match (result, stopped) {
         (result, None) => result,
         (Ok(_), Some(stopped)) => Err(stopped),
         (Err(e), Some(stopped)) if stopped.starts_with(&e) => Err(stopped),
         (Err(e), Some(stopped)) => Err(format!("{e}; {stopped}")),
+    };
+    match result {
+        Err(e) if maybe > 0 => Err(format!(
+            "{e}; {} may be left in the measured window too",
+            letters(maybe)
+        )),
+        result => result,
     }
 }
 
@@ -154,6 +161,7 @@ fn timed(
     s: &Settings,
     row: &Row,
     typed: &mut usize,
+    maybe: &mut usize,
     log: &mut dyn FnMut(&str),
 ) -> Result<Samples, String> {
     let mut out = Samples::default();
@@ -179,10 +187,15 @@ fn timed(
             return Err(why);
         }
         let t0 = t.now();
+        row.mixed.set(false);
         t.press(keys::LETTER);
         let answer = next(t, TIMEOUT, |f| row.on(f) && f.display >= t0);
         if answer.is_some() {
             *typed += 1;
+        } else if row.mixed.get() {
+            // Shown together with something else: maybe the letter, maybe only the cursor.
+            // Erasing it could take a character of the person's; it is reported instead.
+            *maybe += 1;
         }
         if let Some(why) = row.strayed(t.in_front()) {
             return Err(why);
@@ -240,6 +253,9 @@ struct Row {
     stray: std::cell::Cell<Option<Rect>>,
     /// Those of them that touch the typing row too, as a tab switch or dimming does.
     stray_on_row: std::cell::Cell<Option<Rect>>,
+    /// A frame changed the typing row and something else at once: a letter may have shown
+    /// in it, or only the cursor.
+    mixed: std::cell::Cell<bool>,
 }
 
 impl Row {
@@ -248,6 +264,7 @@ impl Row {
             band,
             stray: std::cell::Cell::new(None),
             stray_on_row: std::cell::Cell::new(None),
+            mixed: std::cell::Cell::new(false),
         }
     }
 
@@ -271,6 +288,9 @@ impl Row {
             if r.y0 < self.band.1 && r.y1 > self.band.0 {
                 add(&self.stray_on_row);
             }
+        }
+        if on && stray {
+            self.mixed.set(true);
         }
         on && !stray
     }

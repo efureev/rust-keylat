@@ -1,5 +1,5 @@
 //! Frames of one window through ScreenCaptureKit: for every new frame, the time it reached
-//! the screen and the rectangle of pixels that changed since the frame before.
+//! the screen and the runs of pixel rows that changed since the frame before.
 
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};

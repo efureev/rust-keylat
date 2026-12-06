@@ -49,7 +49,10 @@ describes what it does step by step, what the number includes, and how far it ca
       frame, a suggestion, the cursor) cannot pass for the answer to the next one. If the row keeps changing
       for more than 1 s, the run stops.
 
-   A press with no such frame within 1 s is **lost**; only timed presses are counted. Three lost presses in a
+   A press with no such frame within 1 s is **lost**; only timed presses are counted. If a frame changed the
+   typing row together with something else (the app going inactive in the same moment), the letter may or may
+   not have shown: keylat does not erase it, since a Backspace for a letter that never showed would take a
+   character of the person's, and says that it may be left. Three lost presses in a
    row stop the run.
 8. **Warm-up.** The first `--warmup` letters (10 by default) are typed and timed but not recorded. The first
    presses after a pause wake caches and clocks, both in the app and in macOS.
