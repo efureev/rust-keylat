@@ -1,0 +1,131 @@
+# keylat
+
+**English** · [Русский](README.ru.md)
+
+![keylat: a key press goes to the measured window, ScreenCaptureKit returns its frames, and the latency is the time from the press to the first changed frame on screen](docs/img/hero.png)
+
+keylat measures input latency on macOS: the time from a key press to the frame on screen that shows the letter.
+It works with any app that has a window, so terminals, editors and other programs can be compared the same way.
+It needs nothing in the measured app, and no Java or special hardware.
+
+**Status:** early. The self-test (`keylat selftest`) has not run on real hardware yet. Until it passes, do not trust
+the numbers.
+
+## How it works
+
+keylat posts a key press to the app and records the time. It then reads the window's frames through
+ScreenCaptureKit and finds the first frame on screen that changed on the typing row. The latency is the time
+from the press to that frame. After a line of letters, keylat erases them with Backspace and starts the line again.
+It runs hundreds of presses and prints the distribution.
+
+The details, including what the number includes and how precise it is, are in [docs/method.md](docs/method.md).
+
+## Requirements
+
+- macOS 14.2 or newer. Tested on Apple Silicon.
+- Rust 1.100 or newer, to build.
+- Two permissions for the terminal app that runs keylat (see below).
+
+## Install
+
+```sh
+cargo install --git https://github.com/efureev/rust-keylat
+```
+
+Or build from a clone: `cargo build --release`. The binary is `target/release/keylat`.
+
+## Permissions
+
+macOS allows two things only with your consent. It grants them to the app the command runs in (Terminal,
+iTerm2, Warp and so on), not to keylat itself:
+
+| Permission | System Settings → Privacy & Security | Why |
+|---|---|---|
+| Screen Recording | Screen & System Audio Recording | to read the measured window's frames |
+| Accessibility | Accessibility | to post key presses to another app |
+
+```sh
+keylat check             # what is granted
+keylat check --request   # ask macOS for what is missing
+```
+
+After you grant a permission, quit and reopen the terminal app: macOS applies the grant to new processes.
+While these permissions are on, any program run in that terminal can read the screen and press keys in other
+apps. If you only need them for a measurement, turn them off afterwards.
+
+## Usage
+
+1. Open the window to measure. In a terminal, run `cat`: the kernel echoes the letters, so the shell's own
+   latency stays out of the result. Turn off cursor blinking (see [docs/terminals.md](docs/terminals.md)).
+2. From another terminal, run keylat and leave the Mac alone until it finishes. 200 presses take about a
+   minute.
+
+```sh
+keylat measure --app Ghostty                    # by app name or bundle identifier
+keylat measure --pid 4242 --samples 500 --json  # by process id; samples as JSON
+keylat selftest                                 # checks keylat on its own bait window
+```
+
+keylat brings the app to the front and types into its largest window. It stops by itself if another app comes
+to the front. Key presses go to the measured app's process only, never to the app in front.
+
+### Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--app NAME` | — | the app by name (`Ghostty`) or bundle identifier (`com.mitchellh.ghostty`) |
+| `--pid PID` | — | the app by process id |
+| `--samples N` | 200 (100 for `selftest`) | presses that are timed |
+| `--warmup N` | 10 | presses before timing starts |
+| `--line N` | 40 | letters on the line before keylat erases them |
+| `--json` | off | print the samples as JSON instead of the summary |
+| `--delay MS` | 50 | `selftest`: the bait's delay |
+
+### Output
+
+```
+<app> (pid <pid>), window <w>x<h> pt at <scale>x, <n> samples, <k> lost
+screen   min …  p50 …  mean …  p90 …  p99 …  max …  sd …
+arrival  min …  p50 …  mean …  p90 …  p99 …  max …  sd …
+```
+
+- **screen** is the latency: from the key press to the moment the changed frame reached the screen, in
+  milliseconds.
+- **arrival** is the time until the frame reached keylat. It is screen latency plus the capture's own delay,
+  shown so you can see that delay. It is not part of the result.
+- **lost** counts presses that changed nothing on the typing row within a second. Three lost presses in a row
+  stop the run.
+
+With `--json`, keylat prints one object: `app`, `pid`, `window` (width and height in points), `scale`,
+`lost`, `latency_ms` and `arrival_ms` (every sample, in press order).
+
+Exit codes: 0 on success, 1 when the run fails (the reason is printed), 2 for wrong usage.
+
+## Self-test
+
+`keylat selftest` checks keylat against a known answer. It starts its own bait window twice: once showing each
+press at once, and once 50 ms later. The difference between the two mean latencies must be 50 ms, within 3 ms.
+If it is not, keylat's timing is wrong and its numbers should not be used. Run the self-test after every change
+to keylat and on every new Mac.
+
+## Limits
+
+- The window must be visible, with nothing covering the typing row.
+- Nothing else in the window may change while keylat runs: a blinking cursor, a clock or an animation stops
+  the run at the start.
+- The first letter, which keylat uses to find the typing row, must change only that row.
+- keylat presses the key at the A position. It types whatever letter the current keyboard layout puts there.
+- The result does not include the keyboard itself or the pixels of the panel switching (see
+  [docs/method.md](docs/method.md)).
+
+## Documents
+
+| Document | What is in it |
+|---|---|
+| [docs/method.md](docs/method.md) | What keylat times, step by step; what the number includes; precision |
+| [docs/terminals.md](docs/terminals.md) | Comparing terminals: conditions, settings per terminal, reporting |
+| [docs/architecture.md](docs/architecture.md) | The code: modules, threads, the bait, tests, conventions |
+
+## License
+
+MIT or Apache-2.0, at your option.
