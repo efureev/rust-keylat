@@ -7,12 +7,16 @@ fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+/// Russian-only working files: instructions for the reviewer, not documentation.
+const RUSSIAN_ONLY: &[&str] = &["REVIEW.md"];
+
 fn documents() -> Vec<PathBuf> {
     let mut out = Vec::new();
     for dir in [root(), root().join("docs")] {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
-            if path.extension().is_some_and(|e| e == "md") {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            if path.extension().is_some_and(|e| e == "md") && !RUSSIAN_ONLY.contains(&name) {
                 out.push(path);
             }
         }
