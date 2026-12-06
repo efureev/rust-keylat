@@ -592,6 +592,7 @@ fn a_letter_that_may_be_left_on_the_last_press_is_reported() {
     )
     .unwrap();
     assert_eq!(out.maybe_left, 1);
+    assert_eq!(out.lost, 0, "it changed the row, so it is not lost");
     assert_eq!(fake.typed, 1, "the one letter stays");
 }
 
