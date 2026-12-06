@@ -36,8 +36,11 @@ struct Fake {
     window_for: Option<usize>,
     /// Presses that went to another window of the app.
     presses_in_other_window: usize,
-    /// The measured window leaves the screen (another desktop) after this many presses.
+    /// The measured window leaves the screen (another desktop) after this many presses: then
+    /// it sends no frames, though its app still gets the keys.
     gone_for: Option<usize>,
+    /// When the first key reached the window while it was off screen.
+    gone_since: Option<u64>,
     /// Each key redraws the row once more, this long after it showed.
     echo: Option<u64>,
     /// Each letter keeps changing the row every 50 ms for 2 s.
@@ -75,6 +78,7 @@ impl Fake {
             window_for: None,
             presses_in_other_window: 0,
             gone_for: None,
+            gone_since: None,
             echo: None,
             flicker: false,
             interrupt_after: None,
@@ -121,6 +125,17 @@ impl Target for Fake {
         if !self.ours() {
             self.presses_in_other_window += 1;
             self.presses += 1;
+            return;
+        }
+        if !self.visible() {
+            self.gone_since.get_or_insert(self.now);
+            self.presses += 1;
+            if code == keys::BACKSPACE {
+                if self.typed == 0 {
+                    self.over_erased += 1;
+                }
+                self.typed = (self.typed - 1).max(0);
+            }
             return;
         }
         self.presses += 1;
@@ -174,9 +189,10 @@ impl Target for Fake {
         }
     }
     fn in_front(&mut self) -> bool {
-        self.front_for.is_none_or(|n| self.presses < n)
-            && self.ours()
-            && self.gone_for.is_none_or(|n| self.presses < n)
+        self.front_for.is_none_or(|n| self.presses < n) && self.ours() && self.visible()
+    }
+    fn visible(&mut self) -> bool {
+        self.gone_for.is_none_or(|n| self.presses < n)
     }
     fn ours(&mut self) -> bool {
         self.window_for.is_none_or(|n| self.presses < n)
@@ -363,6 +379,9 @@ impl Target for LoseAfter {
     fn ours(&mut self) -> bool {
         self.inner.ours()
     }
+    fn visible(&mut self) -> bool {
+        self.inner.visible()
+    }
     fn interrupted(&mut self) -> bool {
         self.inner.interrupted()
     }
@@ -422,6 +441,10 @@ fn a_window_that_left_the_screen_stops_the_letters_and_is_erased() {
     );
     assert!(!err.contains("left in the measured window"), "{err}");
     assert_eq!((fake.typed, fake.over_erased), (0, 0));
+    // No frames come from it, so the Backspaces do not wait for them: about 29 letters, 20 ms
+    // each, not a second each.
+    let erasing = fake.now - fake.gone_since.unwrap();
+    assert!(erasing < 1_000 * MS, "erasing took {} ms", erasing / MS);
 }
 
 #[test]
