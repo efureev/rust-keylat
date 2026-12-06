@@ -175,7 +175,7 @@ fn timed(
         }
         front(t)?;
         row.look(t);
-        if let Some(why) = row.strayed() {
+        if let Some(why) = row.strayed(true) {
             return Err(why);
         }
         let t0 = t.now();
@@ -184,7 +184,7 @@ fn timed(
         if answer.is_some() {
             *typed += 1;
         }
-        if let Some(why) = row.strayed() {
+        if let Some(why) = row.strayed(t.in_front()) {
             return Err(why);
         }
         match answer {
@@ -232,11 +232,14 @@ pub fn band(row: Rect, scale: f64) -> (usize, usize) {
 }
 
 /// The typing row while the run goes on: it notes every change elsewhere in the window. Such
-/// a change means the window shows something else now, such as another tab or pane in
+/// a change means the window may show something else now, such as another tab or pane in
 /// front, and its key presses may go there.
 struct Row {
     band: (usize, usize),
+    /// All changes past the typing row.
     stray: std::cell::Cell<Option<Rect>>,
+    /// Those of them that touch the typing row too, as a tab switch or dimming does.
+    stray_on_row: std::cell::Cell<Option<Rect>>,
 }
 
 impl Row {
@@ -244,6 +247,7 @@ impl Row {
         Row {
             band,
             stray: std::cell::Cell::new(None),
+            stray_on_row: std::cell::Cell::new(None),
         }
     }
 
@@ -251,15 +255,18 @@ impl Row {
     /// the row is noted, even when it covers the row too: switching tabs redraws the whole
     /// window, the row included.
     fn on(&self, f: &Frame) -> bool {
-        match f.changed {
-            Some(r) if r.y0 >= self.band.0 && r.y1 <= self.band.1 => true,
-            Some(r) => {
-                self.stray
-                    .set(Some(self.stray.get().map_or(r, |o| o.union(r))));
-                false
-            }
-            None => false,
+        let Some(r) = f.changed else { return false };
+        if r.y0 >= self.band.0 && r.y1 <= self.band.1 {
+            return true;
         }
+        let add = |cell: &std::cell::Cell<Option<Rect>>| {
+            cell.set(Some(cell.get().map_or(r, |o| o.union(r))))
+        };
+        add(&self.stray);
+        if r.y0 < self.band.1 && r.y1 > self.band.0 {
+            add(&self.stray_on_row);
+        }
+        false
     }
 
     /// Looks at the frames that have arrived by now.
@@ -270,9 +277,17 @@ impl Row {
         }
     }
 
-    /// Why keys may no longer reach the typing row, if they may not.
-    fn strayed(&self) -> Option<String> {
-        self.stray.get().map(|r| {
+    /// Why keys may no longer reach the typing row, if they may not. While the app is in
+    /// front, any change past the row counts. Once it is not, a tab or pane can only change
+    /// by bringing it back, and the app redraws its title bar on its own as it goes inactive:
+    /// then only changes that touch the typing row count.
+    fn strayed(&self, in_front: bool) -> Option<String> {
+        let stray = if in_front {
+            self.stray.get()
+        } else {
+            self.stray_on_row.get()
+        };
+        stray.map(|r| {
             format!("the window changed outside the typing row ({r:?} px): another tab or pane may be in front")
         })
     }
@@ -347,7 +362,7 @@ fn erase(t: &mut impl Target, typed: usize, row: &Row) -> Option<String> {
         let left = typed - done;
         let (n, are) = (letters(left), if left == 1 { "is" } else { "are" });
         row.look(t);
-        if let Some(why) = row.strayed() {
+        if let Some(why) = row.strayed(t.in_front()) {
             return Some(format!("{why}: {n} {are} left in the measured window"));
         }
         if !t.exists() {

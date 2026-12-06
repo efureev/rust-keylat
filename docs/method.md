@@ -35,7 +35,9 @@ describes what it does step by step, what the number includes, and how far it ca
    3. looks at the frames that have already arrived and drops them; if any changed the window beyond the
       typing row (a change that covers the row and more counts too: switching tabs redraws everything), the
       run stops without erasing: another tab or pane of the window may be in front, and the keys would go
-      there. Such a frame is never taken as an answer either;
+      there. Such a frame is never taken as an answer either. Once the app is no longer in front, only such
+      changes that touch the typing row count: the app redraws its title bar as it goes inactive, and a tab
+      cannot change without bringing the app back;
    4. reads the host clock (`mach_absolute_time`) and posts the key down and up to the app's process
       (`CGEventPostToPid`);
    5. waits up to 1 s for the first frame that both changed the typing row and has a display time after the
