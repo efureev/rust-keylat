@@ -32,6 +32,13 @@ pub fn summary(r: &Report) -> String {
     out.push_str(
         "ms from the key press; screen: the frame shown, arrival: the frame reaching keylat\n",
     );
+    if s.maybe_left > 0 {
+        let _ = writeln!(
+            out,
+            "note: {} may be left in the measured window",
+            crate::measure::letters(s.maybe_left)
+        );
+    }
     out
 }
 
@@ -43,13 +50,14 @@ pub fn json(r: &Report) -> String {
             .join(",")
     };
     format!(
-        "{{\"app\":{},\"pid\":{},\"window\":[{},{}],\"scale\":{},\"lost\":{},\"latency_ms\":[{}],\"arrival_ms\":[{}]}}",
+        "{{\"app\":{},\"pid\":{},\"window\":[{},{}],\"scale\":{},\"lost\":{},\"maybe_left\":{},\"latency_ms\":[{}],\"arrival_ms\":[{}]}}",
         string(&r.app),
         r.pid,
         r.window.0,
         r.window.1,
         r.scale,
         r.samples.lost,
+        r.samples.maybe_left,
         list(&r.samples.latency),
         list(&r.samples.arrival)
     )

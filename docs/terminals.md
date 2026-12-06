@@ -17,7 +17,8 @@ comparable.
   result, and every terminal does the same work. Every letter that showed is erased again, also when the run
   stops early, unless a Backspace could reach something else: another window, tab or pane of the measured app
   in front (a change outside the typing row counts), or the window closed. Then keylat leaves the letters and
-  says how many ([method.md](method.md), step 9).
+  says how many ([method.md](method.md), step 9). A letter drawn together with something else, such as the
+  app going inactive, may stay too, and keylat says so (step 7).
 - **Cursor blinking off.** A blinking cursor changes the window by itself, and keylat refuses such a window.
 - **Self-test first.** Run `keylat selftest` once on that Mac before the comparison.
 

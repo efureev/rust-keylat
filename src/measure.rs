@@ -31,6 +31,9 @@ pub struct Samples {
     pub arrival: Vec<f64>,
     /// Timed presses (not warm-up ones) with no change on the typing row within a second.
     pub lost: usize,
+    /// Letters that may have shown together with something else and were not erased (see
+    /// docs/method.md, step 7).
+    pub maybe_left: usize,
 }
 
 pub struct Report {
@@ -150,6 +153,10 @@ pub fn time_presses(
             "{e}; {} may be left in the measured window too",
             letters(maybe)
         )),
+        Ok(mut samples) => {
+            samples.maybe_left = maybe;
+            Ok(samples)
+        }
         result => result,
     }
 }

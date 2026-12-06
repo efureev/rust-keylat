@@ -102,9 +102,12 @@ arrival  min …  p50 …  mean …  p90 …  p99 …  max …  sd …
   shown so you can see that delay. It is not part of the result.
 - **lost** counts timed presses (not warm-up ones) that changed nothing on the typing row within a second.
   keylat does not erase such letters: if one shows later, it stays. Three lost presses in a row stop the run.
+- **note: … may be left** appears when a letter was drawn in the same frame as something else, such as the
+  app going inactive: it may have shown, and keylat does not erase it, so as not to take a character of yours.
 
 With `--json`, keylat prints one object: `app`, `pid`, `window` (width and height in points), `scale`,
-`lost`, `latency_ms` and `arrival_ms` (every sample, in press order).
+`lost`, `maybe_left` (letters that may be left, as in the note above), `latency_ms` and `arrival_ms` (every
+sample, in press order).
 
 Exit codes: 0 on success, 1 when the run fails (the reason is printed), 2 for wrong usage, 130 after Ctrl-C.
 
