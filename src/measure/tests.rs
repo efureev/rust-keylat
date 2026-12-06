@@ -36,6 +36,8 @@ struct Fake {
     presses_after_stray: usize,
     /// The app leaves the front after this many presses, and redraws its title bar.
     front_for: Option<usize>,
+    /// The first key press also redraws the title bar: the window becomes active for real.
+    title_on_first_key: bool,
     /// Going inactive, the app dims the whole window, as iTerm2 can.
     dim_inactive: bool,
     /// The letter typed as the app goes inactive is drawn in the same frame as the title bar.
@@ -87,6 +89,7 @@ impl Fake {
             presses_after_stray: 0,
             front_for: None,
             dim_inactive: false,
+            title_on_first_key: false,
             letter_with_deactivation: false,
             window_for: None,
             presses_in_other_window: 0,
@@ -196,7 +199,11 @@ impl Fake {
             );
         }
         let shown = self.now + self.latency;
-        if self.letter_with_deactivation && self.front_for == Some(self.presses) {
+        // The window's first key press, or the one as the app goes inactive, also redraws the
+        // title bar in the same frame.
+        let with_title = (self.title_on_first_key && self.letters == 1)
+            || (self.letter_with_deactivation && self.front_for == Some(self.presses));
+        if with_title {
             let title = Rect {
                 x0: 0,
                 y0: 0,
@@ -350,8 +357,9 @@ fn warmup_letters_are_typed_but_not_counted() {
     )
     .unwrap();
     assert_eq!(out.latency.len(), 30);
-    // One letter finds the typing row, then the warmup and the timed letters.
-    assert_eq!(fake.letters, 1 + 7 + 30);
+    // One letter wakes the window, one finds the typing row, then the warmup and the timed
+    // letters.
+    assert_eq!(fake.letters, 2 + 7 + 30);
 }
 
 #[test]
@@ -394,11 +402,30 @@ fn a_change_off_the_typing_row_stops_typing_and_erasing() {
 }
 
 #[test]
+fn a_window_still_coming_to_the_front_is_waited_for() {
+    // Just brought to the front, the window animates in for 300 ms.
+    let mut fake = Fake::new(10);
+    for i in 1..=10 {
+        fake.show(
+            i * 30 * MS,
+            Rect {
+                x0: 0,
+                y0: 0,
+                x1: 400,
+                y1: 300,
+            },
+        );
+    }
+    let out = run(&mut fake, &settings(20)).unwrap();
+    assert_eq!(out.latency.len(), 20);
+}
+
+#[test]
 fn a_window_that_changes_by_itself_is_refused_before_any_letter() {
     let mut fake = Fake::new(10);
     fake.blink = true;
     let err = run(&mut fake, &settings(10)).unwrap_err();
-    assert!(err.contains("changed with no input"), "{err}");
+    assert!(err.contains("kept changing with no input"), "{err}");
     assert_eq!(fake.presses, 0);
 }
 
@@ -415,9 +442,9 @@ fn a_lost_press_is_counted_and_never_erased() {
     let mut fake = Fake::new(10);
     fake.lose_every = Some(5);
     let out = run(&mut fake, &settings(100)).unwrap();
-    // Letters 5, 10, … are lost. The row letter is the 1st, the warm-up 2..=11, and the timed
-    // letters 12..=111: only these count as lost.
-    let lost = (12..=111).filter(|n| n % 5 == 0).count();
+    // Letters 5, 10, … are lost. The waking letter is the 1st, the row letter the 2nd, the
+    // warm-up 3..=12, and the timed letters 13..=112: only these count as lost.
+    let lost = (13..=112).filter(|n| n % 5 == 0).count();
     assert_eq!(out.lost, lost);
     assert_eq!(out.latency.len(), 100 - lost);
     assert_eq!(fake.typed, 0);
@@ -429,14 +456,14 @@ fn a_lost_press_is_counted_and_never_erased() {
 
 #[test]
 fn three_lost_presses_in_a_row_stop_the_run() {
-    // The row letter shows; every letter after it is lost.
+    // The waking letter and the row letter show; every letter after them is lost.
     let mut fake = LoseAfter {
         inner: Fake::new(10),
-        after: 1,
+        after: 2,
     };
     let err = time_presses(&mut fake, &settings(10), &mut |_| {}).unwrap_err();
     assert!(err.contains("three presses in a row"), "{err}");
-    assert_eq!(fake.inner.letters, 1 + 3);
+    assert_eq!(fake.inner.letters, 2 + 3);
     assert_eq!((fake.inner.typed, fake.inner.over_erased), (0, 0));
 }
 
@@ -578,9 +605,10 @@ fn a_letter_drawn_with_the_app_going_inactive_is_reported_not_erased() {
 
 #[test]
 fn a_letter_that_may_be_left_on_the_last_press_is_reported() {
-    // 1 row letter, 1 Backspace, 10 warm-up and 18 timed letters: press 30 is the last.
+    // A waking letter and its Backspace, a row letter and its Backspace, 10 warm-up and 18
+    // timed letters: press 32 is the last.
     let mut fake = Fake::new(10);
-    fake.front_for = Some(30);
+    fake.front_for = Some(32);
     fake.letter_with_deactivation = true;
     let out = run(
         &mut fake,
@@ -682,9 +710,9 @@ fn one_letter_is_one_letter() {
 #[test]
 fn the_log_says_how_many_letters_it_erases() {
     let mut fake = Fake::new(10);
-    // Line 10: letters 2..=11 fill the first line, which is erased; letter 12 starts the
-    // next; Ctrl-C comes before letter 13.
-    fake.interrupt_after = Some(12);
+    // Line 10: letter 1 wakes the window, 2 finds the row; letters 3..=12 fill the first
+    // line, which is erased; letter 13 starts the next; Ctrl-C comes before letter 14.
+    fake.interrupt_after = Some(13);
     let mut lines = Vec::new();
     let s = Settings {
         samples: 100,
@@ -749,4 +777,20 @@ fn a_change_reaching_past_the_typing_row_is_noted_even_when_it_covers_it() {
     assert!(!row.on(&Frame::new(0, 0, vec![title, cursor])));
     assert!(row.strayed(true).is_some());
     assert!(row.strayed(false).is_none());
+}
+
+#[test]
+fn a_first_key_press_that_redraws_the_title_does_not_widen_the_typing_row() {
+    let mut fake = Fake::new(10);
+    fake.title_on_first_key = true;
+    let mut lines = Vec::new();
+    run_logged(&mut fake, &mut lines);
+    assert!(
+        lines.iter().any(|l| l == "typing row: pixels 92..148"),
+        "{lines:?}"
+    );
+}
+
+fn run_logged(fake: &mut Fake, lines: &mut Vec<String>) {
+    time_presses(fake, &settings(20), &mut |m| lines.push(m.to_string())).unwrap();
 }
