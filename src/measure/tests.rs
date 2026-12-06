@@ -29,8 +29,7 @@ struct Fake {
     next_blink: u64,
     /// Every letter press after the first also brings a late frame from before the press.
     stale: bool,
-    /// This letter also changes the window off the typing row, as when another tab comes to
-    /// the front.
+    /// With this letter another tab comes to the front: the whole window is redrawn.
     stray_at: Option<usize>,
     /// When the change off the row showed, and the keys sent after it.
     strayed_since: Option<u64>,
@@ -193,13 +192,14 @@ impl Target for Fake {
         if self.stray_at == Some(self.letters) {
             let at = self.now + MS;
             self.strayed_since = Some(at);
+            // Another tab in front: the whole window is redrawn, the typing row included.
             self.show(
                 at,
                 Rect {
                     x0: 0,
                     y0: 0,
-                    x1: 50,
-                    y1: 20,
+                    x1: 400,
+                    y1: 300,
                 },
             );
         }
@@ -629,4 +629,29 @@ fn the_log_says_how_many_letters_it_erases() {
         "{lines:?}"
     );
     assert_eq!(fake.typed, 0);
+}
+
+#[test]
+fn a_change_reaching_past_the_typing_row_is_noted_even_when_it_covers_it() {
+    let row = Row::new((92, 148));
+    let at = |y0, y1| Frame {
+        display: 0,
+        arrived: 0,
+        changed: Some(Rect {
+            x0: 0,
+            y0,
+            x1: 10,
+            y1,
+        }),
+    };
+    assert!(row.on(&at(100, 140)), "inside the row: an answer");
+    assert!(row.strayed().is_none());
+    assert!(!row.on(&at(0, 300)), "the whole window: not an answer");
+    assert!(row.strayed().is_some());
+    let row = Row::new((92, 148));
+    assert!(!row.on(&at(140, 150)), "past the row's lower edge");
+    assert!(row.strayed().is_some());
+    let row = Row::new((92, 148));
+    assert!(!row.on(&at(0, 20)), "elsewhere");
+    assert!(row.strayed().is_some());
 }
