@@ -587,3 +587,24 @@ fn one_letter_is_one_letter() {
     assert_eq!(letters(1), "1 letter of keylat's");
     assert_eq!(letters(2), "2 letters of keylat's");
 }
+
+#[test]
+fn the_log_says_how_many_letters_it_erases() {
+    let mut fake = Fake::new(10);
+    // Line 10: letters 2..=11 fill the first line, which is erased; letter 12 starts the
+    // next; Ctrl-C comes before letter 13.
+    fake.interrupt_after = Some(12);
+    let mut lines = Vec::new();
+    let s = Settings {
+        samples: 100,
+        warmup: 10,
+        line: 10,
+    };
+    let err = time_presses(&mut fake, &s, &mut |m| lines.push(m.to_string())).unwrap_err();
+    assert_eq!(err, "interrupted");
+    assert!(
+        lines.iter().any(|l| l == "erasing 1 letter of keylat's"),
+        "{lines:?}"
+    );
+    assert_eq!(fake.typed, 0);
+}
