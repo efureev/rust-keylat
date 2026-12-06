@@ -51,8 +51,11 @@ pub trait Target {
     /// Pixels per point of the frames.
     fn scale(&self) -> f64;
     fn press(&mut self, code: u16);
-    /// Whether the measured app is still in front.
+    /// Whether the measured app is in front with the measured window as its front window.
     fn in_front(&mut self) -> bool;
+    /// Whether the measured window is still the app's front window: the one the app's key
+    /// presses go to, in front or not.
+    fn ours(&mut self) -> bool;
     /// Whether the person asked keylat to stop (Ctrl-C).
     fn interrupted(&mut self) -> bool;
     /// The next frame, or None once host time reaches the deadline.
@@ -112,7 +115,9 @@ pub fn time_presses(
         row = row.union(r);
     }
     let band = band(row, t.scale());
-    erase(t, 1, band);
+    if erase(t, 1, band) > 0 {
+        return Err("another window of the app came to the front: the first letter is left in the measured window".into());
+    }
     settled?;
     log(&format!("typing row: pixels {}..{}", band.0, band.1));
 
@@ -122,8 +127,15 @@ pub fn time_presses(
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         timed(t, s, band, &mut typed, log)
     }));
-    erase(t, typed, band);
-    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    let left = erase(t, typed, band);
+    let result = result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+    if left > 0 {
+        let why = result.err().map(|e| format!("{e}; ")).unwrap_or_default();
+        return Err(format!(
+            "{why}another window of the app came to the front: {left} letters of keylat's are left in the measured window"
+        ));
+    }
+    result
 }
 
 /// The timed letters. `typed` counts the letters on the row now: only letters that showed,
@@ -141,8 +153,10 @@ fn timed(
     let total = s.warmup + s.samples;
     for i in 0..total {
         if *typed >= s.line {
-            erase(t, *typed, band);
-            *typed = 0;
+            *typed = erase(t, *typed, band);
+            if *typed > 0 {
+                return Err("erasing stopped".into());
+            }
         }
         // Presses land at random points of the display's refresh cycle.
         t.idle(Duration::from_millis(10 + random.next() % 30));
@@ -248,14 +262,19 @@ fn front(t: &mut impl Target) -> Result<(), String> {
     if t.in_front() {
         Ok(())
     } else {
-        Err("another app came to the front: the run stopped".into())
+        Err("another app or window came to the front: the run stopped".into())
     }
 }
 
 /// Erases `typed` letters, each time waiting for the row to change and then to be still, so
-/// that a late redraw after a Backspace cannot pass for the answer to the next letter.
-fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) {
-    for _ in 0..typed {
+/// that a late redraw after a Backspace cannot pass for the answer to the next letter. Stops
+/// when the measured window is no longer the app's front window: the Backspaces would go to
+/// another window and erase the person's text. Returns how many letters are left.
+fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) -> usize {
+    for done in 0..typed {
+        if !t.ours() {
+            return typed - done;
+        }
         let t0 = t.now();
         t.press(keys::BACKSPACE);
         next(t, TIMEOUT, |f| f.display >= t0 && on_row(f, band));
@@ -263,6 +282,7 @@ fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) {
         // erasing goes on regardless.
         let _ = settle(t, |f| on_row(f, band));
     }
+    0
 }
 
 struct Xorshift(u64);
@@ -281,6 +301,8 @@ impl Xorshift {
 /// The live window of a running app.
 struct Live {
     pid: i32,
+    /// The measured window.
+    window: u32,
     capture: Capture,
 }
 
@@ -301,7 +323,10 @@ impl Target for Live {
         keys::press(self.pid, code);
     }
     fn in_front(&mut self) -> bool {
-        keys::frontmost() == Some(self.pid)
+        keys::frontmost() == Some(self.pid) && self.ours()
+    }
+    fn ours(&mut self) -> bool {
+        keys::front_window(self.pid) == Some(self.window)
     }
     fn interrupted(&mut self) -> bool {
         keys::interrupted()
@@ -338,7 +363,13 @@ pub fn run(pid: i32, settings: &Settings, log: &mut dyn FnMut(&str)) -> Result<R
     // SAFETY: a plain getter on a valid object.
     let frame = unsafe { window.frame() };
     let scale = capture.scale;
-    let mut live = Live { pid, capture };
+    // SAFETY: a plain getter on a valid object.
+    let id = unsafe { window.windowID() };
+    let mut live = Live {
+        pid,
+        window: id,
+        capture,
+    };
     let samples = time_presses(&mut live, settings, log)?;
     Ok(Report {
         app,

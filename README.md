@@ -69,7 +69,9 @@ keylat selftest                                 # checks keylat on its own bait 
 keylat brings the app to the front and measures its front window: the one the app's key presses go to. Key
 presses go to the measured app's process only, never to the app in front. If another app comes to the front,
 or you press Ctrl-C (or keylat gets SIGTERM, or its terminal closes), keylat stops typing and erases the
-letters it typed; a second Ctrl-C quits at once.
+letters it typed; a second Ctrl-C quits at once. If another window of the measured app comes to its front,
+keylat stops typing and erasing at once, since the keys would go to that window, and says how many of its
+letters are left in the measured one.
 
 ### Options
 
