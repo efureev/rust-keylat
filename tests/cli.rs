@@ -33,6 +33,25 @@ fn a_wrong_argument_is_named_and_exits_with_2() {
 }
 
 #[test]
+fn measure_names_what_stops_it() {
+    // Without the permissions keylat says which are missing; with them, it looks for the app.
+    let o = keylat(&[
+        "measure",
+        "--app",
+        "keylat-test-no-such-app",
+        "--samples",
+        "1",
+    ]);
+    assert_eq!(o.status.code(), Some(1));
+    let e = stderr(&o);
+    assert!(
+        e.contains("macOS does not allow it yet")
+            || e.contains("no app named keylat-test-no-such-app"),
+        "{e}"
+    );
+}
+
+#[test]
 fn check_reports_both_permissions() {
     let o = keylat(&["check"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));

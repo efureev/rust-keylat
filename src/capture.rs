@@ -329,6 +329,16 @@ fn completion(f: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result
 
 #[cfg(test)]
 mod tests {
+    use std::ptr::NonNull;
+
+    use objc2_core_foundation::CFRetained;
+    use objc2_core_media::{
+        CMSampleTimingInfo, CMVideoFormatDescription, CMVideoFormatDescriptionCreateForImageBuffer,
+        kCMTimeInvalid,
+    };
+    use objc2_core_video::{CVPixelBuffer, CVPixelBufferCreate};
+    use objc2_foundation::NSMutableDictionary;
+
     use super::*;
 
     fn frame(w: usize, h: usize) -> Vec<u8> {
@@ -354,5 +364,190 @@ mod tests {
                 y1: 3
             })
         );
+    }
+
+    #[test]
+    fn a_change_in_the_first_or_last_pixel_counts() {
+        let (a, mut b) = (frame(8, 4), frame(8, 4));
+        b[0] = 0;
+        assert_eq!(
+            diff(&a, &b, 8),
+            Some(Rect {
+                x0: 0,
+                y0: 0,
+                x1: 1,
+                y1: 1
+            })
+        );
+        let mut c = frame(8, 4);
+        c[8 * 4 * 4 - 1] = 0;
+        assert_eq!(
+            diff(&a, &c, 8),
+            Some(Rect {
+                x0: 7,
+                y0: 3,
+                x1: 8,
+                y1: 4
+            })
+        );
+    }
+
+    /// A sample buffer as ScreenCaptureKit sends it: a BGRA image of `w` × `h` pixels,
+    /// white except the pixels `dark` lists, with the frame status and display time attached.
+    fn sample(
+        w: usize,
+        h: usize,
+        dark: &[(usize, usize)],
+        status: SCFrameStatus,
+        display: u64,
+    ) -> CFRetained<CMSampleBuffer> {
+        // SAFETY: Core Video and Core Media constructors with valid out-pointers; the pixel
+        // writes stay inside the locked buffer's rows.
+        unsafe {
+            let mut image: *mut CVPixelBuffer = std::ptr::null_mut();
+            assert_eq!(
+                CVPixelBufferCreate(
+                    None,
+                    w,
+                    h,
+                    u32::from_be_bytes(*b"BGRA"),
+                    None,
+                    NonNull::from(&mut image)
+                ),
+                0
+            );
+            let image = CFRetained::from_raw(NonNull::new(image).unwrap());
+            assert_eq!(
+                CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags(0)),
+                0
+            );
+            let base = CVPixelBufferGetBaseAddress(&image) as *mut u8;
+            let stride = CVPixelBufferGetBytesPerRow(&image);
+            for y in 0..h {
+                let row = std::slice::from_raw_parts_mut(base.add(y * stride), stride);
+                row.fill(0xAB); // the padding past the row: must not be read as pixels
+                row[..w * 4].fill(255);
+                for &(x, _) in dark.iter().filter(|d| d.1 == y) {
+                    row[x * 4..x * 4 + 3].fill(0);
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags(0));
+            let mut format: *const CMVideoFormatDescription = std::ptr::null();
+            assert_eq!(
+                CMVideoFormatDescriptionCreateForImageBuffer(
+                    None,
+                    &image,
+                    NonNull::from(&mut format)
+                ),
+                0
+            );
+            let format = CFRetained::from_raw(
+                NonNull::new(format as *mut CMVideoFormatDescription).unwrap(),
+            );
+            let timing = CMSampleTimingInfo {
+                duration: kCMTimeInvalid,
+                presentationTimeStamp: CMTime::new(0, 1),
+                decodeTimeStamp: kCMTimeInvalid,
+            };
+            let mut buffer: *mut CMSampleBuffer = std::ptr::null_mut();
+            assert_eq!(
+                CMSampleBuffer::create_ready_with_image_buffer(
+                    None,
+                    &image,
+                    &format,
+                    NonNull::from(&timing),
+                    NonNull::from(&mut buffer),
+                ),
+                0
+            );
+            let buffer = CFRetained::from_raw(NonNull::new(buffer).unwrap());
+            let array = buffer.sample_attachments_array(true).unwrap();
+            let array: &NSArray<NSMutableDictionary<NSString, AnyObject>> =
+                &*(std::ptr::from_ref(&*array).cast());
+            let info = array.firstObject().unwrap();
+            info.insert(SCStreamFrameInfoStatus, &*NSNumber::new_isize(status.0));
+            info.insert(SCStreamFrameInfoDisplayTime, &*NSNumber::new_u64(display));
+            buffer
+        }
+    }
+
+    #[test]
+    fn the_sink_reports_each_frame_with_its_display_time_and_the_change() {
+        let (tx, rx) = channel();
+        let sink = FrameSink::new(tx);
+        // 7 pixels wide: Core Video pads the rows, and the padding is not part of the picture.
+        sink.frame(&sample(7, 5, &[], SCFrameStatus::Complete, 100));
+        let first = rx.try_recv().unwrap();
+        assert_eq!((first.display, first.changed), (100, None));
+        sink.frame(&sample(
+            7,
+            5,
+            &[(3, 2), (6, 4)],
+            SCFrameStatus::Complete,
+            200,
+        ));
+        let second = rx.try_recv().unwrap();
+        assert_eq!(second.display, 200);
+        assert_eq!(
+            second.changed,
+            Some(Rect {
+                x0: 3,
+                y0: 2,
+                x1: 7,
+                y1: 5
+            })
+        );
+        assert!(second.arrived >= first.arrived);
+        sink.frame(&sample(
+            7,
+            5,
+            &[(3, 2), (6, 4)],
+            SCFrameStatus::Complete,
+            300,
+        ));
+        assert_eq!(
+            rx.try_recv().unwrap().changed,
+            None,
+            "the same picture again"
+        );
+    }
+
+    #[test]
+    fn frames_that_are_not_complete_are_skipped() {
+        let (tx, rx) = channel();
+        let sink = FrameSink::new(tx);
+        sink.frame(&sample(4, 4, &[], SCFrameStatus::Idle, 100));
+        assert!(rx.try_recv().is_err());
+        sink.frame(&sample(4, 4, &[], SCFrameStatus::Complete, 200));
+        sink.frame(&sample(4, 4, &[(1, 1)], SCFrameStatus::Idle, 300));
+        sink.frame(&sample(4, 4, &[(1, 1)], SCFrameStatus::Complete, 400));
+        let frames: Vec<Frame> = rx.try_iter().collect();
+        assert_eq!(
+            frames.iter().map(|f| f.display).collect::<Vec<_>>(),
+            [200, 400]
+        );
+        assert_eq!(
+            frames[1].changed,
+            Some(Rect {
+                x0: 1,
+                y0: 1,
+                x1: 2,
+                y1: 2
+            }),
+            "compared with the last complete frame"
+        );
+    }
+
+    #[test]
+    fn a_frame_of_another_size_starts_over() {
+        let (tx, rx) = channel();
+        let sink = FrameSink::new(tx);
+        sink.frame(&sample(4, 4, &[], SCFrameStatus::Complete, 100));
+        sink.frame(&sample(6, 4, &[(0, 0)], SCFrameStatus::Complete, 200)); // wider
+        sink.frame(&sample(6, 4, &[(0, 0)], SCFrameStatus::Complete, 300));
+        sink.frame(&sample(6, 7, &[], SCFrameStatus::Complete, 400)); // taller
+        sink.frame(&sample(7, 6, &[(1, 1)], SCFrameStatus::Complete, 500)); // as many pixels
+        let changed: Vec<_> = rx.try_iter().map(|f| f.changed).collect();
+        assert_eq!(changed, [None, None, None, None, None]);
     }
 }

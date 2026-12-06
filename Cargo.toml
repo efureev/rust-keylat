@@ -24,5 +24,9 @@ block2 = "0.6"
 dispatch2 = "0.3"
 libc = "0.2"
 
+[[test]]
+name = "bait"
+harness = false
+
 [profile.release]
 debug = "line-tables-only"

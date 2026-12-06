@@ -2,7 +2,8 @@
 
 **English** · [Русский](architecture.ru.md)
 
-keylat is one Rust binary, macOS only. It talks to the system directly through the `objc2` bindings: AppKit,
+keylat is one Rust binary, macOS only. Its modules form a library (`src/lib.rs`) so that tests can reach them, and
+`src/main.rs` only runs the command. It talks to the system directly through the `objc2` bindings: AppKit,
 ScreenCaptureKit, Core Graphics, Core Media and Core Video. Platform calls are `unsafe`, and every `unsafe`
 block carries a `SAFETY:` comment.
 
@@ -10,7 +11,8 @@ block carries a `SAFETY:` comment.
 
 | Module | What it does |
 |---|---|
-| `main.rs` | Runs a command; `pump`, which runs the main run loop while keylat waits |
+| `main.rs` | Runs a command |
+| `lib.rs` | The modules; `pump`, which runs the main run loop while keylat waits |
 | `cli.rs` | Parses the command line into a `Command`; the usage text |
 | `measure.rs` | The algorithm of a run (`time_presses`) over a `Target`; the live target; finding the app and its window |
 | `capture.rs` | The ScreenCaptureKit stream of one window; the frame diff |
@@ -48,15 +50,18 @@ writes its pid to a file named on its command line, and `selftest` ends it with 
 
 | What | Command | Where it runs |
 |---|---|---|
-| Unit tests: the algorithm against the scripted window, the frame diff, statistics, the command line, the output | `cargo test` | anywhere, CI |
-| The binary: usage, exit codes, `check` | `cargo test --test cli` | anywhere, CI |
-| Documents: both languages, links | `cargo test --test docs` | anywhere, CI |
+| Unit tests: the algorithm against the scripted window; the frame sink on synthetic Core Media buffers (row padding, frame status, size changes); the clock, statistics, the command line, the output | `cargo test` | any Mac, CI |
+| The bait view, off screen on the main thread: a block per press, after the delay and not before, Backspace; the bundle | `cargo test --test bait` | any Mac, CI |
+| The binary: usage, exit codes, `check`, `measure` without the permissions or the app | `cargo test --test cli` | any Mac, CI |
+| Documents: both languages, links | `cargo test --test docs` | any Mac, CI |
 | The whole chain on a real screen | `keylat selftest` | a Mac with the permissions, by hand |
 
 CI runs formatting, clippy with warnings as errors, the tests and a release build on macOS
 ([.github/workflows/ci.yml](../.github/workflows/ci.yml)). It writes a line-coverage summary to the run's page.
 The self-test needs a screen and the two permissions, which CI runners do not grant, so it runs by hand: after
-any change to `capture.rs`, `keys.rs`, `measure.rs` or `bait.rs`, and on a new Mac.
+any change to `capture.rs`, `keys.rs`, `measure.rs` or `bait.rs`, and on a new Mac. Only the self-test covers
+the capture stream itself, posting keys, the app in front and finding the window; the coverage report shows
+these as not run.
 
 ## The hero image
 

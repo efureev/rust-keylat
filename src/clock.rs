@@ -41,3 +41,26 @@ fn ratio() -> f64 {
         f64::from(info.numer) / f64::from(info.denom)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_time_moves_forward_at_the_rate_of_the_wall_clock() {
+        let (t0, w0) = (now(), std::time::Instant::now());
+        std::thread::sleep(Duration::from_millis(30));
+        let (t1, w1) = (now(), std::time::Instant::now());
+        let host = ms((t1 - t0) as i64);
+        let wall = (w1 - w0).as_secs_f64() * 1000.0;
+        assert!((host - wall).abs() < 1.0, "host {host} ms, wall {wall} ms");
+    }
+
+    #[test]
+    fn ticks_and_milliseconds_convert_both_ways() {
+        let t = ticks(Duration::from_millis(250));
+        assert!((ms(t as i64) - 250.0).abs() < 0.001, "{}", ms(t as i64));
+        assert_eq!(ms(0), 0.0);
+        assert!(ms(-(t as i64)) < 0.0);
+    }
+}
