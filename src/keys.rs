@@ -145,37 +145,43 @@ pub fn is_own(pid: i32) -> bool {
     false
 }
 
+/// The parent of a process. The short BSD info is readable for processes of other users too,
+/// such as the root-owned `login` that Terminal starts shells through.
 fn parent(pid: i32) -> Option<i32> {
-    // SAFETY: proc_bsdinfo is plain data, valid when zeroed.
-    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
-    // SAFETY: the buffer is a live proc_bsdinfo of the size passed.
-    let n =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
-    (n == size).then_some(info.pbi_ppid as i32)
+    // SAFETY: proc_bsdshortinfo is plain data, valid when zeroed.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as i32;
+    // SAFETY: the buffer is a live proc_bsdshortinfo of the size passed.
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    (n == size).then_some(info.pbsi_ppid as i32)
 }
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
-/// Makes Ctrl-C ask the run to stop, so that it erases what it typed; a second Ctrl-C
-/// exits at once.
+/// Makes Ctrl-C, SIGTERM and SIGHUP (the terminal closing) ask the run to stop, so that it
+/// erases what it typed; a second one exits at once.
 pub fn catch_interrupt() {
-    extern "C" fn on_interrupt(_: libc::c_int) {
+    extern "C" fn on_signal(_: libc::c_int) {
         if INTERRUPTED.swap(true, Ordering::SeqCst) {
             // SAFETY: _exit is async-signal-safe.
             unsafe { libc::_exit(130) };
         }
     }
-    // SAFETY: the handler only touches an atomic and calls _exit, both async-signal-safe.
-    unsafe {
-        libc::signal(
-            libc::SIGINT,
-            on_interrupt as *const () as libc::sighandler_t,
-        )
-    };
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the handler only touches an atomic and calls _exit, both async-signal-safe.
+        unsafe { libc::signal(signal, on_signal as *const () as libc::sighandler_t) };
+    }
 }
 
-/// Whether Ctrl-C was pressed.
+/// Whether a stop was asked for.
 pub fn interrupted() -> bool {
     INTERRUPTED.load(Ordering::SeqCst)
 }

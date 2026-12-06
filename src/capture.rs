@@ -306,10 +306,18 @@ impl Capture {
                 .map_err(|e| e.localizedDescription().to_string())?;
             stream
         };
-        // SAFETY: the stream is valid; completion keeps the block alive until it is called or
-        // the wait ends.
-        completion(|block| unsafe { stream.startCaptureWithCompletionHandler(Some(block)) })
-            .map_err(|e| format!("the capture did not start: {e}"))?;
+        // SAFETY: the stream is valid; ScreenCaptureKit copies the completion handler.
+        let started =
+            completion(|block| unsafe { stream.startCaptureWithCompletionHandler(Some(block)) });
+        if let Err(e) = started {
+            if matches!(e, Incomplete::NoAnswer) {
+                // The stream may still start and call the sink on its queue: keep them alive.
+                std::mem::forget(sink);
+                std::mem::forget(queue);
+                std::mem::forget(stream);
+            }
+            return Err(format!("the capture did not start: {e}"));
+        }
         Ok(Capture {
             stream,
             sink: Some(sink),
@@ -322,8 +330,7 @@ impl Capture {
 
 impl Drop for Capture {
     fn drop(&mut self) {
-        // SAFETY: the stream is valid; completion keeps the block alive until it is called or
-        // the wait ends.
+        // SAFETY: the stream is valid; ScreenCaptureKit copies the completion handler.
         let stopped = completion(|block| unsafe {
             self.stream.stopCaptureWithCompletionHandler(Some(block))
         });
@@ -335,8 +342,25 @@ impl Drop for Capture {
     }
 }
 
-/// Calls `f` with a completion handler and waits for it.
-fn completion(f: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
+/// Why a ScreenCaptureKit call did not complete.
+enum Incomplete {
+    Failed(String),
+    /// No answer in time: the call may still complete later.
+    NoAnswer,
+}
+
+impl std::fmt::Display for Incomplete {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Incomplete::Failed(e) => f.write_str(e),
+            Incomplete::NoAnswer => f.write_str("no answer in 10 s"),
+        }
+    }
+}
+
+/// Calls `f` with a completion handler and waits for it. ScreenCaptureKit copies the
+/// handler, so it may outlive this call.
+fn completion(f: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), Incomplete> {
     let (tx, rx) = channel();
     let block = RcBlock::new(move |error: *mut NSError| {
         // SAFETY: ScreenCaptureKit passes a valid error or null.
@@ -345,8 +369,8 @@ fn completion(f: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result
     f(&block);
     match rx.recv_timeout(Duration::from_secs(10)) {
         Ok(None) => Ok(()),
-        Ok(Some(e)) => Err(e),
-        Err(_) => Err("no answer in 10 s".into()),
+        Ok(Some(e)) => Err(Incomplete::Failed(e)),
+        Err(_) => Err(Incomplete::NoAnswer),
     }
 }
 

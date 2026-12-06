@@ -222,29 +222,36 @@ pub fn launch(delay_ms: f64) -> Result<Bait, String> {
     Err("the bait did not start".into())
 }
 
-/// Ends bait apps that an interrupted self-test left running, and removes the bundles of
-/// self-tests that are gone.
+/// Ends the bait apps of self-tests that are gone (interrupted or killed) and removes their
+/// bundles. A running self-test's bait is left alone.
 pub fn end_leftovers() {
-    for app in NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(
-        BUNDLE_ID,
-    )) {
-        app.forceTerminate();
-    }
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name
+        let Some(owner) = name
             .to_str()
             .and_then(|n| n.strip_prefix("keylat-bait-"))
             .and_then(|p| p.parse::<i32>().ok())
         else {
             continue;
         };
-        if !alive(pid) {
-            let _ = std::fs::remove_dir_all(entry.path());
+        if alive(owner) {
+            continue;
         }
+        let bait = std::fs::read_to_string(entry.path().join("pid"))
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok());
+        if let Some(app) =
+            bait.and_then(NSRunningApplication::runningApplicationWithProcessIdentifier)
+            && app
+                .bundleIdentifier()
+                .is_some_and(|id| id.to_string() == BUNDLE_ID)
+        {
+            app.forceTerminate();
+        }
+        let _ = std::fs::remove_dir_all(entry.path());
     }
 }
 

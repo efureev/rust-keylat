@@ -25,6 +25,11 @@ fn main() {
 }
 
 fn run(command: Command) -> Result<(), String> {
+    // Before anything is typed: a stop request must lead to erasing, not to an exit that
+    // leaves the letters behind.
+    if matches!(command, Command::Measure { .. } | Command::Selftest { .. }) {
+        keys::catch_interrupt();
+    }
     let log = &mut |m: &str| eprintln!("keylat: {m}");
     match command {
         Command::Check { request } => {
@@ -57,7 +62,6 @@ fn run(command: Command) -> Result<(), String> {
         }
         Command::Selftest { delay, settings } => {
             ready()?;
-            keys::catch_interrupt();
             let mut means = Vec::new();
             for d in [0.0, delay] {
                 log(&format!("bait with {d} ms delay"));

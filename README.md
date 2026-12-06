@@ -68,7 +68,8 @@ keylat selftest                                 # checks keylat on its own bait 
 
 keylat brings the app to the front and measures its front window: the one the app's key presses go to. Key
 presses go to the measured app's process only, never to the app in front. If another app comes to the front,
-or you press Ctrl-C, keylat stops typing and erases the letters it typed; a second Ctrl-C quits at once.
+or you press Ctrl-C (or keylat gets SIGTERM, or its terminal closes), keylat stops typing and erases the
+letters it typed; a second Ctrl-C quits at once.
 
 ### Options
 
@@ -115,9 +116,11 @@ to keylat and on every new Mac. What it does not catch is listed in [docs/method
 - Nothing else in the window may change while keylat runs: a blinking cursor, a clock or an animation stops
   the run at the start.
 - The first letter, which keylat uses to find the typing row, must change only that row.
-- After each letter keylat waits until the typing row has been still for 100 ms. A program that redraws the row
-  later than that can pass its redraw off as the answer to the next letter; one that keeps changing the row for
-  more than a second stops the run.
+- After each letter and each Backspace keylat waits until the typing row has been still for 100 ms. A program
+  that redraws the row later than that can pass its redraw off as the answer to the next letter; one that keeps
+  changing the row for more than a second stops the run.
+- Inside tmux or screen keylat cannot tell which terminal it runs in, so it cannot refuse to measure it: there,
+  make sure the measured app is another one.
 - keylat presses the key at the A position. It types whatever letter the current keyboard layout puts there.
 - The result does not include the keyboard itself or the pixels of the panel switching (see
   [docs/method.md](docs/method.md)).

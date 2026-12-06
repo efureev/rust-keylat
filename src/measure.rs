@@ -93,6 +93,9 @@ pub fn time_presses(
         ));
     }
 
+    if t.interrupted() {
+        return Err("interrupted".into());
+    }
     log("finding the typing row");
     front(t)?;
     let t0 = t.now();
@@ -245,15 +248,17 @@ fn front(t: &mut impl Target) -> Result<(), String> {
     }
 }
 
-/// Erases `typed` letters, each time waiting for the row to change.
+/// Erases `typed` letters, each time waiting for the row to change and then to be still, so
+/// that a late redraw after a Backspace cannot pass for the answer to the next letter.
 fn erase(t: &mut impl Target, typed: usize, band: (usize, usize)) {
     for _ in 0..typed {
         let t0 = t.now();
         t.press(keys::BACKSPACE);
         next(t, TIMEOUT, |f| f.display >= t0 && on_row(f, band));
-        changes(t, Duration::from_millis(5));
+        // A row that will not settle has already stopped the run or will stop it; the
+        // erasing goes on regardless.
+        let _ = settle(t, |f| on_row(f, band));
     }
-    changes(t, Duration::from_millis(40));
 }
 
 struct Xorshift(u64);

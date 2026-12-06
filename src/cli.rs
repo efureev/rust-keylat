@@ -13,7 +13,7 @@ usage:
   keylat selftest [--delay MS] [--samples N] [--warmup N] [--line N]
   keylat check [--request]
 
-measure  types letters into the app's largest window and erases them again. Run cat
+measure  types letters into the app's front window and erases them again. Run cat
          (or an empty shell prompt) in it, turn off cursor blinking, leave the Mac alone.
 selftest measures keylat's own bait window with no delay and with --delay (50 ms):
          the two must differ by the delay.

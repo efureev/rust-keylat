@@ -9,6 +9,7 @@ describes what it does step by step, what the number includes, and how far it ca
 
 1. **The app.** The app is given by name, bundle identifier or process id. keylat refuses the app it runs in
    (itself or one of its parent processes, such as the terminal): the letters would land in its own input.
+   Inside tmux or screen the terminal is not among keylat's parents, so this check cannot see it.
 2. **The front.** keylat brings the app to the front through Launch Services (`open -a`), the way the Dock
    does. Since macOS 14, an app that is not in front can ask for activation but cannot take it.
 3. **The window.** keylat takes the app's front window at the normal window level: the one the app's key
@@ -29,7 +30,7 @@ describes what it does step by step, what the number includes, and how far it ca
    This first letter must change only the typing row: anything else it changes widens the row.
 7. **The timed letters.** For each letter, keylat:
    1. waits a random 10–39 ms, so presses land at random points of the display's refresh cycle;
-   2. stops the run if you pressed Ctrl-C or another app is in front;
+   2. stops the run if you pressed Ctrl-C (or keylat got SIGTERM or SIGHUP) or another app is in front;
    3. drops the frames that have already arrived;
    4. reads the host clock (`mach_absolute_time`) and posts the key down and up to the app's process
       (`CGEventPostToPid`);
@@ -46,10 +47,10 @@ describes what it does step by step, what the number includes, and how far it ca
 8. **Warm-up.** The first `--warmup` letters (10 by default) are typed and timed but not recorded. The first
    presses after a pause wake caches and clocks, both in the app and in macOS.
 9. **Erasing.** After `--line` letters (40 by default), and whenever the run ends, keylat erases the letters
-   with Backspace, waiting up to 1 s for each to change the row. It erases only letters that showed, so it
-   never takes away more than it typed; a lost letter that shows later stays. Erasing also happens when the
-   run stops early: after Ctrl-C, when another app came to the front, or on an error. The keys go to the
-   measured app's process, not to the app in front.
+   with Backspace, waiting up to 1 s for each to change the row and then for the row to be still for 100 ms, as
+   after a letter. It erases only letters that showed, so it never takes away more than it typed; a lost
+   letter that shows later stays. Erasing also happens when the run stops early: after Ctrl-C, when another
+   app came to the front, or on an error. The keys go to the measured app's process, not to the app in front.
 
 The summary gives min, median (p50), mean, p90, p99, max and the standard deviation. Percentiles are nearest
 rank: p90 is the smallest sample with at least 90% of the samples at or below it. The standard deviation is
